@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitch Guard
 // @namespace    twitch-guard
-// @version      1.15
+// @version      1.15.1
 // @author       razeNFR
 // @description  Twitch Guard : bloque les pubs Twitch (Adblock Swap+/Swap/VOD & Proxys), débloque les VOD sub-only, récupère l'audio DMCA, retour arrière live (DVR), émotes BTTV/7TV/FFZ et dashboard de statistiques
 // @match        https://www.twitch.tv/*
@@ -14,6 +14,8 @@
 // ==/UserScript==
 
 // ==Changelog==
+// 1.15.1
+// - Correctif Swap+ 1080p60 : empêche le démarrage rapide ABR en 720p du lecteur Twitch (Amazon IVS) de rabaisser la qualité de l'ombre, sélectionne toujours la meilleure variante H.264 disponible (1080p60) et remonte automatiquement toute ombre < 1080p vers 1080p60 (frontpage → embed → popout) || Swap+ 1080p60 fix: prevents Twitch's Amazon IVS 720p ABR fast-start from downgrading the shadow stream, always prefers the highest available H.264 shadow quality (1080p60), and automatically upgrades any shadow below 1080p back to 1080p60 (frontpage → embed → popout)
 // 1.15
 // - Miniatures au survol de la timeline DVR (inspirées de TvSeekPreview dans XtraPlus) : suit fluidement le curseur avec le temps et l'heure locale encadrés sous la miniature (storyboards Twitch + aperçu vidéo basse résolution pour les lives en cours et la mémoire RAM, libéré automatiquement après 8 s) || Cursor-following hover preview thumbnails on the DVR timeline (inspired by XtraPlus's TvSeekPreview): tracks the mouse smoothly with a framed timestamp & local clock under the thumbnail (Twitch storyboards + low-res live/RAM video preview fallback, auto-released after 8s)
 // - Mode par défaut basculé sur « Adblock (Swap+) » et refonte de l'onglet Adblock en 3 choix exclusifs clairs avec descriptions détaillées : Adblock (Swap), Adblock (Swap+) et Adblock (VOD) || Switched default mode to "Adblock (Swap+)" and redesigned the Adblock tab into 3 clear exclusive radio choices with concise descriptions: Adblock (Swap), Adblock (Swap+), and Adblock (VOD)
@@ -132,7 +134,7 @@
         Math.random().toString(36).substring(2, 9);
 
     // Doit être tenu à jour avec le @version de l'en-tête du script.
-    var CURRENT_VERSION = '1.15';
+    var CURRENT_VERSION = '1.15.1';
 
     // Même URL que @updateURL : contient toujours la dernière version
     // publiée. On la relit nous-même (plutôt que de compter sur le
@@ -43449,19 +43451,15 @@ dashboardButton.style.visibility = 'hidden';
                 var desiredCodec = (targetMeta && targetMeta.codecFamily) || "avc1";
                 var pool = variants.filter(function(v){ return !v.codecFamily || v.codecFamily === desiredCodec; });
                 if (!pool.length) return null;
-                var effH = (targetMeta && targetMeta.height > 0) ? targetMeta.height : (targetHeight || 1080);
-                var effW = (targetMeta && targetMeta.width) || 0;
-                var effFps = (targetMeta && targetMeta.frameRate) || 0;
+                var effH = Math.max(targetHeight || 1080, (targetMeta && targetMeta.height > 0) ? targetMeta.height : 0);
+                if (effH <= 0) effH = 1080;
+                var effFps = (targetMeta && targetMeta.frameRate >= 50) ? targetMeta.frameRate : 60;
                 var best = pool[0];
                 for (var i = 1; i < pool.length; i++) {
                     var a = pool[i], b = best;
                     var dhA = Math.abs(a.height - effH), dhB = Math.abs(b.height - effH);
                     if (dhA !== dhB) { if (dhA < dhB) best = a; continue; }
-                    if (effW > 0 && a.width > 0 && b.width > 0) {
-                        var dwA = Math.abs(a.width - effW), dwB = Math.abs(b.width - effW);
-                        if (dwA !== dwB) { if (dwA < dwB) best = a; continue; }
-                    }
-                    if (effFps > 0 && a.frameRate > 0 && b.frameRate > 0) {
+                    if (a.frameRate > 0 && b.frameRate > 0) {
                         var dfA = Math.abs(a.frameRate - effFps), dfB = Math.abs(b.frameRate - effFps);
                         if (Math.abs(dfA - dfB) > 0.5) { if (dfA < dfB) best = a; continue; }
                     }
@@ -43631,14 +43629,14 @@ dashboardButton.style.visibility = 'hidden';
                     if (p.verdict === "clean") {
                         st.shadowParsed = p;
                         st.shadowFetchedAt = Date.now();
-                        // Si l'ombre actuelle est en basse qualité (< 720p, ex. autoplay 360p)
-                        // alors que le flux principal est en HD, on retente silencieusement une
-                        // ombre 1080p (frontpage/embed/popout) hors coupure sans casser le secours.
+                        // Si l'ombre actuelle est sous la cible HD (ex. 360p ou 720p alors que le
+                        // stream dispose du 1080p), on retente silencieusement une ombre 1080p
+                        // (frontpage/embed/popout) hors coupure sans casser l'ombre de secours.
                         var curH = st.shadowVariantMeta ? (st.shadowVariantMeta.height || 0) : 0;
+                        var desiredH = Math.min(1080, st.masterTopHeight || st.targetHeight || 1080);
                         if (
                             !st.inAdBreak &&
-                            curH > 0 && curH < 720 &&
-                            (st.targetHeight || 1080) >= 720 &&
+                            curH > 0 && curH < desiredH &&
                             (!st.lastHdUpgradeAt || (Date.now() - st.lastHdUpgradeAt) >= 15000)
                         ) {
                             __vsp_tryUpgradeShadowHd(st);
@@ -43674,8 +43672,9 @@ dashboardButton.style.visibility = 'hidden';
                         if (!masterTxt || masterTxt.indexOf("#EXT-X-STREAM-INF:") < 0) continue;
                         var ext = __vsp_filterMasterAndExtract(masterUrl, masterTxt);
                         if (!ext.variants.length) continue;
-                        var chosen = __vsp_pickShadowVariant(ext.variants, st.primaryMeta, st.targetHeight);
-                        if (!chosen || (chosen.height || 0) < 720) continue;
+                        var chosen = __vsp_pickShadowVariant(ext.variants, st.primaryMeta, st.masterTopHeight || st.targetHeight || 1080);
+                        var prevH = st.shadowVariantMeta ? (st.shadowVariantMeta.height || 0) : 0;
+                        if (!chosen || (chosen.height || 0) <= prevH) continue;
                         var mediaTxt = await __vsp_fetchText(chosen.url, __vsp_REQ_TIMEOUT_MS);
                         if (!mediaTxt) continue;
                         var parsed = __vsp_parseMedia(chosen.url, mediaTxt);
@@ -43787,21 +43786,27 @@ dashboardButton.style.visibility = 'hidden';
                 if (!st || !primaryMeta) return;
                 var prev = st.primaryMeta;
                 st.primaryMeta = primaryMeta;
-                if (primaryMeta.height > 0) st.targetHeight = primaryMeta.height;
-                var resChanged = !prev ||
+                // Ne laisse jamais un démarrage ABR en 720p/480p rabaisser la cible de l'ombre
+                // en dessous de la meilleure qualité H.264 du stream (1080p60).
+                var floorH = st.masterTopHeight || 1080;
+                var wantedH = Math.max(floorH, primaryMeta.height || 0);
+                st.targetHeight = Math.min(1080, wantedH);
+                var curShadowH = st.shadowVariantMeta ? (st.shadowVariantMeta.height || 0) : 0;
+                var needUpgrade = curShadowH > 0 && curShadowH < st.targetHeight;
+                var resChanged = needUpgrade || !prev ||
                     Math.abs(primaryMeta.height - prev.height) > 100 ||
                     Math.abs(primaryMeta.frameRate - prev.frameRate) >= 10;
                 if (!resChanged) return;
                 var now = Date.now();
-                if (prev && (now - st.lastQualityAlignAt) < 15000) return;
+                if (!needUpgrade && prev && (now - st.lastQualityAlignAt) < 15000) return;
                 st.lastQualityAlignAt = now;
                 if ((now - st.shadowMasterFetchedAt) < __vsp_MASTER_MAX_AGE_MS && st.shadowMasterVariants.length) {
-                    var cand = __vsp_pickShadowVariant(st.shadowMasterVariants, primaryMeta, primaryMeta.height);
+                    var cand = __vsp_pickShadowVariant(st.shadowMasterVariants, primaryMeta, st.targetHeight);
                     if (!cand || cand.url === st.shadowVariantUrl) return;
                     __vsp_fetchText(cand.url, __vsp_REQ_TIMEOUT_MS).then(function(txt){
                         if (!txt) return;
                         var p = __vsp_parseMedia(cand.url, txt);
-                        if (p.verdict === "clean" && !p.hasPrefetchAd) {
+                        if (p.verdict === "clean") {
                             st.shadowVariantUrl = cand.url;
                             st.shadowVariantMeta = cand;
                             st.shadowParsed = p;
@@ -43850,15 +43855,21 @@ dashboardButton.style.visibility = 'hidden';
                     }
                 }
                 var outText = ext.text;
+                var bestMasterMeta = topAvc || topAny;
+                if (bestMasterMeta && bestMasterMeta.height > 0) {
+                    st.masterTopHeight = Math.min(1080, bestMasterMeta.height);
+                    st.targetHeight = st.masterTopHeight;
+                } else {
+                    st.masterTopHeight = 1080;
+                    st.targetHeight = 1080;
+                }
                 if (hasNonAvc && hasAvc) {
                     outText = __vsp_filterMasterToCodec(ext.text, "avc1");
                     if (topAvc) {
                         st.primaryMeta = topAvc;
-                        if (topAvc.height > 0) st.targetHeight = topAvc.height;
                     }
                 } else if (topAny && !st.primaryMeta) {
                     st.primaryMeta = topAny;
-                    if (topAny.height > 0) st.targetHeight = topAny.height;
                 }
                 if (__vsp_isShadowFresh(st)) {
                     __vsp_scheduleRefresh(st);
