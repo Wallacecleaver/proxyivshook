@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitch Guard
 // @namespace    twitch-guard
-// @version      1.15.1
+// @version      1.15.2
 // @author       razeNFR
 // @description  Twitch Guard : bloque les pubs Twitch (Adblock Swap+/Swap/VOD & Proxys), débloque les VOD sub-only, récupère l'audio DMCA, retour arrière live (DVR), émotes BTTV/7TV/FFZ et dashboard de statistiques
 // @match        https://www.twitch.tv/*
@@ -14,6 +14,8 @@
 // ==/UserScript==
 
 // ==Changelog==
+// 1.15.2
+// - Sondage parallèle des ombres 1080p60 dans Swap+ (~500 ms au lieu de 3 s) : lance simultanément 5 sources 1080p (web/frontpage, web/popout, android/frontpage, android/popout avec le Client-ID Android d'XtraPlus, web/embed) sur usher v2 (/api/v2/channel/hls/) avant tout repli en 480p/360p, avec diagnostic précis dans les logs si une source HD est rejetée || Parallel 1080p60 shadow probing in Swap+ (~500ms instead of 3s): races 5 full-HD sources simultaneously (web/frontpage, web/popout, android/frontpage, android/popout with XtraPlus's Android Client-ID, web/embed) on usher v2 (/api/v2/channel/hls/) before ever falling back to 480p/360p, plus detailed diagnostic logging whenever HD sources are rejected
 // 1.15.1
 // - Correctif Swap+ 1080p60 : empêche le démarrage rapide ABR en 720p du lecteur Twitch (Amazon IVS) de rabaisser la qualité de l'ombre, sélectionne toujours la meilleure variante H.264 disponible (1080p60) et remonte automatiquement toute ombre < 1080p vers 1080p60 (frontpage → embed → popout) || Swap+ 1080p60 fix: prevents Twitch's Amazon IVS 720p ABR fast-start from downgrading the shadow stream, always prefers the highest available H.264 shadow quality (1080p60), and automatically upgrades any shadow below 1080p back to 1080p60 (frontpage → embed → popout)
 // 1.15
@@ -134,7 +136,7 @@
         Math.random().toString(36).substring(2, 9);
 
     // Doit être tenu à jour avec le @version de l'en-tête du script.
-    var CURRENT_VERSION = '1.15.1';
+    var CURRENT_VERSION = '1.15.2';
 
     // Même URL que @updateURL : contient toujours la dernière version
     // publiée. On la relit nous-même (plutôt que de compter sur le
@@ -42382,19 +42384,20 @@ dashboardButton.style.visibility = 'hidden';
             var __vsp_CLEAN_STREAK_RETURN = 3;
             var __vsp_MAX_HOLD_PASSES = 3;
             var __vsp_CLIENT_ID = "kimne78kx3ncx6brgo4mv6wki5h1ko";
-            var __vsp_SHADOW_TYPES = [
-                { platform: "web", playerType: "frontpage" },
-                { platform: "web", playerType: "embed" },
-                { platform: "web", playerType: "popout" },
-                { platform: "web", playerType: "thunderdome" },
-                { platform: "android", playerType: "autoplay" },
-                { platform: "web", playerType: "picture-by-picture" }
-            ];
+            var __vsp_ANDROID_CLIENT_ID = "kd1unb4b3q4t58fwlpcbzcbnm76a8fp";
             var __vsp_HD_SHADOW_TYPES = [
-                { platform: "web", playerType: "frontpage" },
-                { platform: "web", playerType: "embed" },
-                { platform: "web", playerType: "popout" }
+                { platform: "web",     playerType: "frontpage", label: "frontpage" },
+                { platform: "web",     playerType: "popout",    label: "popout" },
+                { platform: "android", playerType: "frontpage", label: "android/frontpage" },
+                { platform: "android", playerType: "popout",    label: "android/popout" },
+                { platform: "web",     playerType: "embed",     label: "embed" }
             ];
+            var __vsp_SD_SHADOW_TYPES = [
+                { platform: "web",     playerType: "thunderdome",        label: "thunderdome" },
+                { platform: "android", playerType: "autoplay",           label: "autoplay" },
+                { platform: "web",     playerType: "picture-by-picture", label: "picture-by-picture" }
+            ];
+            var __vsp_SHADOW_TYPES = __vsp_HD_SHADOW_TYPES.concat(__vsp_SD_SHADOW_TYPES);
             var __vsp_BRAND_AD_RE = /^[A-Za-z][\\w .-]{0,40}\\|[\\w-]{4,}$/;
             var __vsp_NUMERIC_AD_RE = /^\\d{6,}$/;
             var __vsp_STRONG_AD_ID_RE = /ID="(?:stitched-ad|ad-|preroll-|midroll-)/i;
@@ -43510,6 +43513,7 @@ dashboardButton.style.visibility = 'hidden';
                     }
                 };
                 var devId = __vsp_randomDeviceId();
+                var cid = (platform === "android") ? __vsp_ANDROID_CLIENT_ID : __vsp_CLIENT_ID;
                 return __tp_originalFetch.call(self, "https://gql.twitch.tv/gql", {
                     method: "POST",
                     credentials: "omit",
@@ -43517,9 +43521,8 @@ dashboardButton.style.visibility = 'hidden';
                     cache: "no-store",
                     signal: ctrl.signal,
                     headers: {
-                        "Client-ID": __vsp_CLIENT_ID,
+                        "Client-ID": cid,
                         "X-Device-Id": devId,
-                        "Device-ID": devId,
                         "Content-Type": "application/json"
                     },
                     body: JSON.stringify(payload)
@@ -43648,50 +43651,128 @@ dashboardButton.style.visibility = 'hidden';
                     }
                 }, delayMs);
             }
+            function __vsp_buildShadowMasterUrl(login, cand, tok){
+                return "https://usher.ttvnw.net/api/v2/channel/hls/" + encodeURIComponent(login) + ".m3u8" +
+                    "?allow_source=true&allow_audio_only=true&fast_bread=true" +
+                    "&include_unavailable=true&multigroup_video=false" +
+                    "&p=" + Math.floor(Math.random() * 9999999) +
+                    "&platform=" + encodeURIComponent(cand.platform) +
+                    "&playlist_include_framerate=true" +
+                    "&supported_codecs=avc1" +
+                    "&sig=" + encodeURIComponent(tok.signature) +
+                    "&token=" + encodeURIComponent(tok.value);
+            }
+            function __vsp_applyShadowHit(st, hit, isUpgrade){
+                if (!st || !hit) return;
+                st.shadowMasterVariants = hit.ext.variants;
+                st.shadowMasterFetchedAt = Date.now();
+                st.shadowVariantUrl = hit.chosen.url;
+                st.shadowVariantMeta = hit.chosen;
+                st.shadowPlayerType = hit.cand.label || hit.cand.playerType;
+                st.shadowParsed = hit.parsed;
+                st.shadowFetchedAt = Date.now();
+                var qTxt = hit.chosen.height
+                    ? (" " + hit.chosen.height + "p" + (hit.chosen.frameRate >= 50 ? Math.round(hit.chosen.frameRate) : ""))
+                    : "";
+                __tp_postLog("info",
+                    (isUpgrade ? "🛡️ Swap+ ombre remontée en HD sur " : "🛡️ Swap+ ombre prête sur ") +
+                    st.login + " : " + st.shadowPlayerType + qTxt,
+                    true);
+            }
+            async function __vsp_probeShadowCandidate(st, cand, wantedHeight){
+                var lbl = cand.label || cand.playerType;
+                try {
+                    if (!__vsp_on() || __vsp_channels[st.login] !== st) {
+                        return { ok: false, cand: cand, reason: "annulé" };
+                    }
+                    var tok = await __vsp_fetchShadowToken(st.login, cand.platform, cand.playerType);
+                    if (!tok) return { ok: false, cand: cand, reason: "no-token" };
+                    var masterUrl = __vsp_buildShadowMasterUrl(st.login, cand, tok);
+                    var masterTxt = await __vsp_fetchText(masterUrl, __vsp_REQ_TIMEOUT_MS);
+                    if (!masterTxt || masterTxt.indexOf("#EXT-X-STREAM-INF:") < 0) {
+                        return { ok: false, cand: cand, reason: "usher-err" };
+                    }
+                    var ext = __vsp_filterMasterAndExtract(masterUrl, masterTxt);
+                    if (!ext.variants.length) return { ok: false, cand: cand, reason: "no-variants" };
+                    var chosen = __vsp_pickShadowVariant(ext.variants, st.primaryMeta, wantedHeight);
+                    if (!chosen) return { ok: false, cand: cand, reason: "codec-mismatch" };
+                    var mediaTxt = await __vsp_fetchText(chosen.url, __vsp_REQ_TIMEOUT_MS);
+                    if (!mediaTxt) return { ok: false, cand: cand, reason: "media-err" };
+                    var parsed = __vsp_parseMedia(chosen.url, mediaTxt);
+                    if (parsed.verdict !== "clean") {
+                        return { ok: false, cand: cand, reason: parsed.verdict || "ad" };
+                    }
+                    return { ok: true, cand: cand, ext: ext, chosen: chosen, parsed: parsed, reason: "ok" };
+                } catch(ePr) {
+                    return { ok: false, cand: cand, reason: "err" };
+                }
+            }
+            // Lance tous les candidats d'un palier EN PARALLÈLE (~500 ms total) :
+            // répond immédiatement dès qu'une source propre atteint minImmediateHeight,
+            // sinon retourne la meilleure source propre (hauteur max puis priorité).
+            function __vsp_raceShadowPool(st, pool, wantedHeight, minImmediateHeight){
+                if (!pool || !pool.length) return Promise.resolve({ hit: null, diag: [] });
+                return new Promise(function(resolve){
+                    var settled = false;
+                    var remaining = pool.length;
+                    var results = new Array(pool.length);
+                    function finish(winner){
+                        if (settled) return;
+                        settled = true;
+                        var diag = [];
+                        for (var k = 0; k < results.length; k++) {
+                            var r = results[k];
+                            if (r && !r.ok) {
+                                diag.push((r.cand.label || r.cand.playerType) + "=" + r.reason);
+                            }
+                        }
+                        resolve({ hit: winner, diag: diag });
+                    }
+                    function pickBestFinished(){
+                        var best = null;
+                        for (var k = 0; k < results.length; k++) {
+                            var r = results[k];
+                            if (!r || !r.ok) continue;
+                            if (!best || (r.chosen.height || 0) > (best.chosen.height || 0)) {
+                                best = r;
+                            }
+                        }
+                        return best;
+                    }
+                    for (var i = 0; i < pool.length; i++) {
+                        (function(idx, cand){
+                            __vsp_probeShadowCandidate(st, cand, wantedHeight).then(function(res){
+                                results[idx] = res;
+                                remaining--;
+                                if (!settled && res && res.ok && (res.chosen.height || 0) >= minImmediateHeight) {
+                                    finish(res);
+                                    return;
+                                }
+                                if (!settled && remaining <= 0) {
+                                    finish(pickBestFinished());
+                                }
+                            });
+                        })(i, pool[i]);
+                    }
+                });
+            }
             async function __vsp_tryUpgradeShadowHd(st){
                 if (!st || st.hdUpgradeInFlight || !__vsp_on() || __vsp_channels[st.login] !== st) return false;
                 st.hdUpgradeInFlight = true;
                 st.lastHdUpgradeAt = Date.now();
                 try {
-                    for (var i = 0; i < __vsp_HD_SHADOW_TYPES.length; i++) {
-                        if (!__vsp_on() || __vsp_channels[st.login] !== st || st.inAdBreak) return false;
-                        var cand = __vsp_HD_SHADOW_TYPES[i];
-                        var tok = await __vsp_fetchShadowToken(st.login, cand.platform, cand.playerType);
-                        if (!tok) continue;
-                        var masterUrl = "https://usher.ttvnw.net/api/channel/hls/" + encodeURIComponent(st.login) + ".m3u8" +
-                            "?allow_source=true&allow_audio_only=true&fast_bread=true" +
-                            "&p=" + Math.floor(Math.random() * 9999999) +
-                            "&platform=" + encodeURIComponent(cand.platform) +
-                            "&player_backend=mediaplayer&playlist_include_framerate=true&reassignments_supported=true" +
-                            "&player_type=" + encodeURIComponent(cand.playerType) +
-                            "&client_id=" + encodeURIComponent(__vsp_CLIENT_ID) +
-                            "&supported_codecs=avc1" +
-                            "&sig=" + encodeURIComponent(tok.signature) +
-                            "&token=" + encodeURIComponent(tok.value);
-                        var masterTxt = await __vsp_fetchText(masterUrl, __vsp_REQ_TIMEOUT_MS);
-                        if (!masterTxt || masterTxt.indexOf("#EXT-X-STREAM-INF:") < 0) continue;
-                        var ext = __vsp_filterMasterAndExtract(masterUrl, masterTxt);
-                        if (!ext.variants.length) continue;
-                        var chosen = __vsp_pickShadowVariant(ext.variants, st.primaryMeta, st.masterTopHeight || st.targetHeight || 1080);
-                        var prevH = st.shadowVariantMeta ? (st.shadowVariantMeta.height || 0) : 0;
-                        if (!chosen || (chosen.height || 0) <= prevH) continue;
-                        var mediaTxt = await __vsp_fetchText(chosen.url, __vsp_REQ_TIMEOUT_MS);
-                        if (!mediaTxt) continue;
-                        var parsed = __vsp_parseMedia(chosen.url, mediaTxt);
-                        if (parsed.verdict === "clean" && !st.inAdBreak && __vsp_channels[st.login] === st) {
-                            st.shadowMasterVariants = ext.variants;
-                            st.shadowMasterFetchedAt = Date.now();
-                            st.shadowVariantUrl = chosen.url;
-                            st.shadowVariantMeta = chosen;
-                            st.shadowPlayerType = cand.playerType;
-                            st.shadowParsed = parsed;
-                            st.shadowFetchedAt = Date.now();
-                            __tp_postLog("info",
-                                "🛡️ Swap+ ombre remontée en HD sur " + st.login + " : " + cand.playerType +
-                                " " + chosen.height + "p" + (chosen.frameRate >= 50 ? Math.round(chosen.frameRate) : ""),
-                                true);
-                            return true;
-                        }
+                    var prevH = st.shadowVariantMeta ? (st.shadowVariantMeta.height || 0) : 0;
+                    var wantedH = Math.min(1080, st.masterTopHeight || st.targetHeight || 1080);
+                    var hdRace = await __vsp_raceShadowPool(st, __vsp_HD_SHADOW_TYPES, wantedH, Math.min(wantedH, 1080));
+                    if (
+                        hdRace && hdRace.hit &&
+                        (hdRace.hit.chosen.height || 0) > prevH &&
+                        !st.inAdBreak &&
+                        __vsp_on() &&
+                        __vsp_channels[st.login] === st
+                    ) {
+                        __vsp_applyShadowHit(st, hdRace.hit, true);
+                        return true;
                     }
                 } catch(eUp) {}
                 finally {
@@ -43713,44 +43794,26 @@ dashboardButton.style.visibility = 'hidden';
                 return false;
             }
             async function __vsp_warmShadowNow(st){
-                for (var i = 0; i < __vsp_SHADOW_TYPES.length; i++) {
-                    if (!__vsp_on() || __vsp_channels[st.login] !== st) return false;
-                    var cand = __vsp_SHADOW_TYPES[i];
-                    var tok = await __vsp_fetchShadowToken(st.login, cand.platform, cand.playerType);
-                    if (!tok) continue;
-                    var masterUrl = "https://usher.ttvnw.net/api/channel/hls/" + encodeURIComponent(st.login) + ".m3u8" +
-                        "?allow_source=true&allow_audio_only=true&fast_bread=true" +
-                        "&p=" + Math.floor(Math.random() * 9999999) +
-                        "&platform=" + encodeURIComponent(cand.platform) +
-                        "&player_backend=mediaplayer&playlist_include_framerate=true&reassignments_supported=true" +
-                        "&player_type=" + encodeURIComponent(cand.playerType) +
-                        "&client_id=" + encodeURIComponent(__vsp_CLIENT_ID) +
-                        "&supported_codecs=avc1" +
-                        "&sig=" + encodeURIComponent(tok.signature) +
-                        "&token=" + encodeURIComponent(tok.value);
-                    var masterTxt = await __vsp_fetchText(masterUrl, __vsp_REQ_TIMEOUT_MS);
-                    if (!masterTxt || masterTxt.indexOf("#EXT-X-STREAM-INF:") < 0) continue;
-                    var ext = __vsp_filterMasterAndExtract(masterUrl, masterTxt);
-                    if (!ext.variants.length) continue;
-                    var chosen = __vsp_pickShadowVariant(ext.variants, st.primaryMeta, st.targetHeight);
-                    if (!chosen) continue;
-                    var mediaTxt = await __vsp_fetchText(chosen.url, __vsp_REQ_TIMEOUT_MS);
-                    if (!mediaTxt) continue;
-                    var parsed = __vsp_parseMedia(chosen.url, mediaTxt);
-                    if (parsed.verdict === "clean") {
-                        st.shadowMasterVariants = ext.variants;
-                        st.shadowMasterFetchedAt = Date.now();
-                        st.shadowVariantUrl = chosen.url;
-                        st.shadowVariantMeta = chosen;
-                        st.shadowPlayerType = cand.playerType;
-                        st.shadowParsed = parsed;
-                        st.shadowFetchedAt = Date.now();
-                        __tp_postLog("info",
-                            "🛡️ Swap+ ombre prête sur " + st.login + " : " + cand.playerType +
-                            (chosen.height ? (" " + chosen.height + "p" + (chosen.frameRate >= 50 ? Math.round(chosen.frameRate) : "")) : ""),
-                            true);
-                        return true;
-                    }
+                if (!__vsp_on() || __vsp_channels[st.login] !== st) return false;
+                var wantedH = Math.min(1080, st.masterTopHeight || st.targetHeight || 1080);
+                // Palier 1 : 5 sources 1080p60 en parallèle (~500 ms)
+                var hdRace = await __vsp_raceShadowPool(st, __vsp_HD_SHADOW_TYPES, wantedH, Math.min(wantedH, 720));
+                if (!__vsp_on() || __vsp_channels[st.login] !== st) return false;
+                if (hdRace && hdRace.hit) {
+                    __vsp_applyShadowHit(st, hdRace.hit, false);
+                    return true;
+                }
+                if (hdRace && hdRace.diag && hdRace.diag.length) {
+                    __tp_postLog("info",
+                        "🛡️ Swap+ sources 1080p écartées sur " + st.login + " (" + hdRace.diag.join(", ") + ") → essai secours",
+                        true);
+                }
+                // Palier 2 : secours 480p / 360p en parallèle (thunderdome 480p prioritaire sur autoplay 360p)
+                var sdRace = await __vsp_raceShadowPool(st, __vsp_SD_SHADOW_TYPES, wantedH, 480);
+                if (!__vsp_on() || __vsp_channels[st.login] !== st) return false;
+                if (sdRace && sdRace.hit) {
+                    __vsp_applyShadowHit(st, sdRace.hit, false);
+                    return true;
                 }
                 return false;
             }
