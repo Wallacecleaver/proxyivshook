@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitch Guard
 // @namespace    twitch-guard
-// @version      1.15.2
+// @version      1.15.4
 // @author       razeNFR
 // @description  Twitch Guard : bloque les pubs Twitch (Adblock Swap+/Swap/VOD & Proxys), débloque les VOD sub-only, récupère l'audio DMCA, retour arrière live (DVR), émotes BTTV/7TV/FFZ et dashboard de statistiques
 // @match        https://www.twitch.tv/*
@@ -14,6 +14,11 @@
 // ==/UserScript==
 
 // ==Changelog==
+// 1.15.4
+// - Correctif des rollbacks (-2s / -4s / -6s) en boucle pendant les pubs avec Swap+ : impose une monotonie PDT stricte lors des jointures ombre → ombre (y compris en cas d'ancrage URI sur un segment plus ancien), relève le seuil de ré-ancrage d'horloge de 4 s à 15 s, conserve l'historique PDT entre deux ombres et ajoute un garde-fou anti-boucle (cooldown 25 s par source HD coupée + stabilisation automatique si 3 ombres HD tombent coup sur coup en midroll) || Fixed repeated -2s/-4s/-6s rollbacks during ad breaks in Swap+: enforces strict PDT monotonicity on shadow-to-shadow splices (even when URI-anchoring on an older segment), raises the clock-reset re-anchor threshold from 4s to 15s, preserves PDT history across shadow switches, and adds an anti-thrashing guard (25s per-source HD cooldown + automatic stabilization if 3 HD shadows get midroll-hit in a row)
+// 1.15.3
+// - Correctifs audio et freeze en entrée de pub pour Adblock (Swap normal) : empêche le lecteur de secours caché ou muet de couper le gain global de la normalisation audio partagée, supprime le saut currentTime après affichage (fini le freeze IDR et le bégaiement audio) et stabilise le tampon basse latence d'hls.js (prefetch 1, réserve 1.8x) || Fixed audio glitches and ad-entry freezes in Adblock (Classic Swap): prevents hidden/muted background players from zeroing the shared audio normalizer gain, removes post-display currentTime seeks (eliminating IDR freezes and audio stutter), and smooths hls.js low-latency buffering (prefetch 1, 1.8x sync reserve)
+// - Alignement d'Adblock (Swap normal) sur XtraPlus : flux principal promu en « popout » (moins de pubs tout en gardant la 2K/4K HEVC, avec repli auto sur « site » si refusé), requêtes de secours migrées sur usher v2 avec le Client-ID Android d'XtraPlus, ajout de « picture-by-picture » et « frontpage » dans les candidats et filtrage des variantes verticales/AV1 || Aligned Adblock (Classic Swap) with XtraPlus: promotes the primary stream to "popout" (fewer ads while preserving native 2K/4K HEVC, with automatic fallback to "site" if rejected), migrates backup requests to usher v2 with XtraPlus's Android Client-ID, adds "picture-by-picture" and "frontpage" candidates, and filters portrait/AV1 variants
 // 1.15.2
 // - Sondage parallèle des ombres 1080p60 dans Swap+ (~500 ms au lieu de 3 s) : lance simultanément 5 sources 1080p (web/frontpage, web/popout, android/frontpage, android/popout avec le Client-ID Android d'XtraPlus, web/embed) sur usher v2 (/api/v2/channel/hls/) avant tout repli en 480p/360p, avec diagnostic précis dans les logs si une source HD est rejetée || Parallel 1080p60 shadow probing in Swap+ (~500ms instead of 3s): races 5 full-HD sources simultaneously (web/frontpage, web/popout, android/frontpage, android/popout with XtraPlus's Android Client-ID, web/embed) on usher v2 (/api/v2/channel/hls/) before ever falling back to 480p/360p, plus detailed diagnostic logging whenever HD sources are rejected
 // 1.15.1
@@ -136,7 +141,7 @@
         Math.random().toString(36).substring(2, 9);
 
     // Doit être tenu à jour avec le @version de l'en-tête du script.
-    var CURRENT_VERSION = '1.15.2';
+    var CURRENT_VERSION = '1.15.4';
 
     // Même URL que @updateURL : contient toujours la dernière version
     // publiée. On la relit nous-même (plutôt que de compter sur le
@@ -14948,6 +14953,9 @@ function showAddProxyForm() {
             }
         } catch (e) {}
         dvrAllowDirectVolumeWrite = false;
+        if (typeof audioNormSyncVolumeGain === 'function') {
+            audioNormSyncVolumeGain(bridge.video);
+        }
     }
 
     function dvrSyncVolumeFromPlayer(fallbackVideo) {
@@ -23776,16 +23784,33 @@ function showAddProxyForm() {
         if (!audioNormPreGain || !audioNormPostGain) {
             return;
         }
-        var validTarget = (
-            targetVideo &&
-            (targetVideo === dvrVideo || targetVideo === spAutoplayVideo || !isExcludedFromMainVolumeGuard(targetVideo))
-        ) ? targetVideo : null;
-        var video = validTarget || getForegroundStreamVideo();
+        // Toujours piloter le gain global partagé depuis le lecteur ACTIF au premier plan :
+        // empêche un lecteur en coulisse/muet (ex. préchauffage Swap normal ou lecteur
+        // principal coupé pendant une pub) de mettre audioNormPostGain à 0 et de couper le son.
+        var fgVideo = getForegroundStreamVideo();
+        var video = (targetVideo && fgVideo && targetVideo === fgVideo)
+            ? targetVideo
+            : (fgVideo || (
+                targetVideo &&
+                (targetVideo === dvrVideo || targetVideo === spAutoplayVideo || !isExcludedFromMainVolumeGuard(targetVideo))
+                    ? targetVideo
+                    : null
+            ));
         var saved = getSavedChannelVolume(getEffectiveVolumeChannel());
         var savedBase = (saved !== null && Number.isFinite(saved)) ? Math.max(0, Math.min(1, saved)) : null;
-        var vol = (video && typeof video.volume === 'number')
-            ? (video.muted ? 0 : video.volume)
-            : (savedBase !== null ? savedBase : 1);
+        var vol;
+        if (
+            dvrAudioBridge &&
+            video &&
+            (video === spAutoplayVideo || video === dvrVideo)
+        ) {
+            var bridgeMuted = Boolean(dvrAudioBridge.muted || dvrUserExplicitMuted);
+            vol = bridgeMuted ? 0 : (typeof dvrAudioBridge.volume === 'number' ? dvrAudioBridge.volume : (savedBase !== null ? savedBase : 1));
+        } else {
+            vol = (video && typeof video.volume === 'number')
+                ? (video.muted ? 0 : video.volume)
+                : (savedBase !== null ? savedBase : 1);
+        }
         if (!isNativeVolumeUserActive() && savedBase !== null) {
             if (dvrUserExplicitMuted || savedBase === 0) {
                 vol = 0;
@@ -24040,7 +24065,7 @@ function showAddProxyForm() {
         if (dvrVideo && !dvrVideo.paused) {
             audioNormAttach(dvrVideo);
         }
-        if (spAutoplayVideo && !spAutoplayVideo.paused) {
+        if (spAutoplayVideo && spAutoplayShouldHaveAudio() && !spAutoplayVideo.paused) {
             audioNormAttach(spAutoplayVideo);
         }
     }
@@ -41108,8 +41133,8 @@ dashboardButton.style.visibility = 'hidden';
                     init
                 ).then(async function(response){
                     if (response.status !== 200) {
-                        if (vspActiveForUsher && response.status === 403 && playerType === "embed") {
-                            __sp_post({ type: "spSwapPlusEmbed403", channel: channel });
+                        if (response.status === 403 && (playerType === "embed" || playerType === "popout")) {
+                            __sp_post({ type: "spSwapPlusEmbed403", channel: channel, playerType: playerType });
                         }
                         __tp_postLog("warn",
                             "🔎 Twitch répond HTTP " + response.status + " à la demande de flux n°" +
@@ -43054,11 +43079,26 @@ dashboardButton.style.visibility = 'hidden';
                     );
                     var fresh = [];
                     var rejectedByPdt = [];
+                    var clockResetReanchor = false;
                     if (lastSeenUriIdx >= 0) {
                         for (i = lastSeenUriIdx + 1; i < nonAd.length; i++) {
-                            if (!w.seenUriSet[__vsp_segUriKey(nonAd[i].uri)]) {
-                                fresh.push(nonAd[i]);
+                            var segU = nonAd[i];
+                            if (w.seenUriSet[__vsp_segUriKey(segU.uri)]) continue;
+                            // Empêche tout rollback temporel (Δ = -2s / -4s / -6s) lorsque
+                            // les derniers segments d'une ombre ont eu des URI réécrites
+                            // autour d'une coupure pub : n'accepter que des segments >= prevLastEndMs.
+                            if (!firstPass && prevLastEndMs !== null && segU.pdtMs !== null) {
+                                var segUDurMs = Math.max(1000, Math.round(segU.durationSec * 1000));
+                                var tolUMs = Math.max(450, Math.round(segUDurMs * 0.45));
+                                if (segU.pdtMs < prevLastEndMs - tolUMs) {
+                                    w.markSeen(segU);
+                                    continue;
+                                }
                             }
+                            if (!firstPass && sourceChanged && prevSource && prevSource.indexOf("shadow@") === 0 && sourceId.indexOf("shadow@") === 0 && w.isAlreadySeen(segU)) {
+                                continue;
+                            }
+                            fresh.push(segU);
                         }
                     } else {
                         for (i = 0; i < nonAd.length; i++) {
@@ -43076,12 +43116,17 @@ dashboardButton.style.visibility = 'hidden';
                         }
                         if (!firstPass && sourceChanged && !fresh.length && rejectedByPdt.length && prevLastEndMs !== null) {
                             var newestPdt = rejectedByPdt[rejectedByPdt.length - 1].pdtMs;
-                            if (newestPdt !== null && newestPdt < prevLastEndMs - 4000) {
+                            // Seuil de ré-ancrage relevé à 15 s (vrai redémarrage d'horloge uniquement) :
+                            // un simple décalage de 4–8 s entre deux serveurs d'ombre ne doit JAMAIS
+                            // provoquer de retour en arrière (rollback). On laisse simplement l'ombre
+                            // rattraper prevLastEndMs au poll suivant (~2 s).
+                            if (newestPdt !== null && newestPdt < prevLastEndMs - 15000) {
                                 var cands = [];
                                 for (var c = 0; c < rejectedByPdt.length; c++) {
                                     if (!w.seenUriSet[__vsp_segUriKey(rejectedByPdt[c].uri)]) cands.push(rejectedByPdt[c]);
                                 }
                                 fresh = cands.slice(Math.max(0, cands.length - 2));
+                                clockResetReanchor = fresh.length > 0;
                             } else {
                                 rejectedByPdt.forEach(w.markSeen);
                             }
@@ -43106,7 +43151,13 @@ dashboardButton.style.visibility = 'hidden';
                         }
                         fresh.forEach(w.markSeen);
                     } else {
-                        if (sourceChanged) {
+                        var shadowToShadow = Boolean(
+                            sourceChanged &&
+                            prevSource &&
+                            prevSource.indexOf("shadow@") === 0 &&
+                            sourceId.indexOf("shadow@") === 0
+                        );
+                        if (sourceChanged && (!shadowToShadow || clockResetReanchor)) {
                             w.seenPdtMs = [];
                             w.seenSet = {};
                             w.seenOrder = [];
@@ -43562,10 +43613,26 @@ dashboardButton.style.visibility = 'hidden';
                         closeTimer: null,
                         inAdBreak: false,
                         adBreakStartAt: 0,
-                        adBreakSplicesStart: 0
+                        adBreakSplicesStart: 0,
+                        adHitCooldowns: {},
+                        hdAdHitTimes: []
                     };
                 }
                 return __vsp_channels[key];
+            }
+            function __vsp_noteShadowAdHit(st){
+                if (!st) return;
+                var now = Date.now();
+                if (!st.adHitCooldowns) st.adHitCooldowns = {};
+                if (st.shadowPlayerType) {
+                    st.adHitCooldowns[st.shadowPlayerType] = now + 25000;
+                }
+                var h = st.shadowVariantMeta ? (st.shadowVariantMeta.height || 0) : 0;
+                if (st.inAdBreak && h >= 720) {
+                    if (!st.hdAdHitTimes) st.hdAdHitTimes = [];
+                    st.hdAdHitTimes.push(now);
+                    st.hdAdHitTimes = st.hdAdHitTimes.filter(function(ts){ return (now - ts) < 30000; });
+                }
             }
             function __vsp_invalidateShadow(st){
                 st.shadowVariantUrl = null;
@@ -43629,6 +43696,10 @@ dashboardButton.style.visibility = 'hidden';
                         return;
                     }
                     var p = __vsp_parseMedia(st.shadowVariantUrl, txt);
+                    if (p.verdict === "partial-ad" && !p.hasActiveAdAtLiveEdge) {
+                        var pTail = p.cleanTailOnly();
+                        if (pTail && pTail.verdict === "clean" && pTail.segments.length) p = pTail;
+                    }
                     if (p.verdict === "clean") {
                         st.shadowParsed = p;
                         st.shadowFetchedAt = Date.now();
@@ -43646,6 +43717,7 @@ dashboardButton.style.visibility = 'hidden';
                         }
                         __vsp_scheduleRefresh(st);
                     } else {
+                        __vsp_noteShadowAdHit(st);
                         __vsp_invalidateShadow(st);
                         __vsp_warmShadowAsync(st, inHot2);
                     }
@@ -43785,27 +43857,49 @@ dashboardButton.style.visibility = 'hidden';
                 var txt = await __vsp_fetchText(st.shadowVariantUrl, __vsp_FAST_REFRESH_TIMEOUT_MS);
                 if (!txt) return false;
                 var p = __vsp_parseMedia(st.shadowVariantUrl, txt);
+                if (p.verdict === "partial-ad" && !p.hasActiveAdAtLiveEdge) {
+                    var pTail = p.cleanTailOnly();
+                    if (pTail && pTail.verdict === "clean" && pTail.segments.length) p = pTail;
+                }
                 if (p.verdict === "clean") {
                     st.shadowParsed = p;
                     st.shadowFetchedAt = Date.now();
                     return true;
                 }
+                __vsp_noteShadowAdHit(st);
                 __vsp_invalidateShadow(st);
                 return false;
             }
             async function __vsp_warmShadowNow(st){
                 if (!__vsp_on() || __vsp_channels[st.login] !== st) return false;
+                var now = Date.now();
                 var wantedH = Math.min(1080, st.masterTopHeight || st.targetHeight || 1080);
-                // Palier 1 : 5 sources 1080p60 en parallèle (~500 ms)
-                var hdRace = await __vsp_raceShadowPool(st, __vsp_HD_SHADOW_TYPES, wantedH, Math.min(wantedH, 720));
-                if (!__vsp_on() || __vsp_channels[st.login] !== st) return false;
-                if (hdRace && hdRace.hit) {
-                    __vsp_applyShadowHit(st, hdRace.hit, false);
-                    return true;
-                }
-                if (hdRace && hdRace.diag && hdRace.diag.length) {
+                var recentHdHits = (st.hdAdHitTimes || []).filter(function(ts){ return (now - ts) < 30000; });
+                st.hdAdHitTimes = recentHdHits;
+                var hdThrashing = Boolean(st.inAdBreak && recentHdHits.length >= 3);
+                if (!hdThrashing) {
+                    // Évite de relancer en boucle un type HD qui vient d'être coupé par une pub (< 25 s)
+                    var cool = st.adHitCooldowns || {};
+                    var preferredHd = __vsp_HD_SHADOW_TYPES.filter(function(c){
+                        var k = c.label || c.playerType;
+                        return !cool[k] || now >= cool[k];
+                    });
+                    var hdPool = preferredHd.length ? preferredHd : __vsp_HD_SHADOW_TYPES;
+                    // Palier 1 : sources 1080p60 en parallèle (~500 ms)
+                    var hdRace = await __vsp_raceShadowPool(st, hdPool, wantedH, Math.min(wantedH, 720));
+                    if (!__vsp_on() || __vsp_channels[st.login] !== st) return false;
+                    if (hdRace && hdRace.hit) {
+                        __vsp_applyShadowHit(st, hdRace.hit, false);
+                        return true;
+                    }
+                    if (hdRace && hdRace.diag && hdRace.diag.length) {
+                        __tp_postLog("info",
+                            "🛡️ Swap+ sources 1080p écartées sur " + st.login + " (" + hdRace.diag.join(", ") + ") → essai secours",
+                            true);
+                    }
+                } else {
                     __tp_postLog("info",
-                        "🛡️ Swap+ sources 1080p écartées sur " + st.login + " (" + hdRace.diag.join(", ") + ") → essai secours",
+                        "🛡️ Swap+ : 3 ombres 1080p coupées par le midroll sur " + st.login + " → stabilisation sur secours le temps de la coupure",
                         true);
                 }
                 // Palier 2 : secours 480p / 360p en parallèle (thunderdome 480p prioritaire sur autoplay 360p)
@@ -44053,6 +44147,8 @@ dashboardButton.style.visibility = 'hidden';
                     var durSec = Math.round((Date.now() - st.adBreakStartAt) / 1000);
                     var brSplices = Math.max(0, st.window.spliceCount - st.adBreakSplicesStart);
                     st.inAdBreak = false;
+                    st.hdAdHitTimes = [];
+                    st.adHitCooldowns = {};
                     __tp_postLog("success",
                         "🛡️ Swap+ : fin de coupure pub sur " + login + " (" + durSec + " s · " + brSplices + " jointure(s))");
                     __sp_post({
@@ -45585,29 +45681,44 @@ dashboardButton.style.visibility = 'hidden';
         return !!pageConfig.swapPlus && !pageConfig.experimentalVodAdblock;
     }
 
-    // Chaînes où le jeton principal "embed" de Swap+ a été refusé (403 ou forbidden) :
-    // mémorisées 30 min pour retomber directement sur "site" sans boucle.
+    // Mode Swap normal (double lecteur façon XtraPlus) : actif en mode Adblock
+    // lorsque Swap+ et VOD Expérimental sont désactivés.
+    function classicSwapOn() {
+        if (scriptIsOff() || proxiesOn()) return false;
+        return !pageConfig.swapPlus && !pageConfig.experimentalVodAdblock;
+    }
+
+    // Chaînes où le jeton principal promu ("embed" en Swap+, "popout" en Swap normal)
+    // a été refusé (403 ou forbidden) : mémorisées 30 min pour retomber sur "site".
     var spSwapPlusEmbedFallbackCh = {};
     var spSwapPlusEmbedReloadAt = {};
 
-    function spSwapPlusIsEmbedBlocked(channel) {
+    function spPrimaryPromoteKey(channel, pType) {
+        return String(channel || '').trim().toLowerCase() + ':' + String(pType || 'embed').toLowerCase();
+    }
+
+    function spSwapPlusIsEmbedBlocked(channel, pType) {
         if (!channel) return false;
-        var key = String(channel).trim().toLowerCase();
+        var key = spPrimaryPromoteKey(channel, pType || (swapPlusOn() ? 'embed' : 'popout'));
         var ts = spSwapPlusEmbedFallbackCh[key];
         return !!(ts && (Date.now() - ts) < 30 * 60 * 1000);
     }
 
-    function spSwapPlusMarkEmbedBlocked(channel, reason) {
+    function spSwapPlusMarkEmbedBlocked(channel, reason, pType) {
         if (!channel) return;
-        var key = String(channel).trim().toLowerCase();
-        var wasBlocked = spSwapPlusIsEmbedBlocked(key);
+        var chClean = String(channel).trim().toLowerCase();
+        var usedType = String(pType || (swapPlusOn() ? 'embed' : 'popout')).toLowerCase();
+        var key = spPrimaryPromoteKey(chClean, usedType);
+        var wasBlocked = !!(spSwapPlusEmbedFallbackCh[key] && (Date.now() - spSwapPlusEmbedFallbackCh[key]) < 30 * 60 * 1000);
         spSwapPlusEmbedFallbackCh[key] = Date.now();
         if (!wasBlocked) {
-            logEvent('info', '🛡️ Swap+ : lecteur principal embed refusé sur ' + key + (reason ? ' (' + reason + ')' : '') + ' → repli automatique sur site');
+            var label = usedType === 'embed' ? 'Swap+' : 'Swap';
+            logEvent('info', '🛡️ ' + label + ' : lecteur principal ' + usedType + ' refusé sur ' + chClean + (reason ? ' (' + reason + ')' : '') + ' → repli automatique sur site');
         }
     }
 
     var SP_CLIENT_ID = 'kimne78kx3ncx6brgo4mv6wki5h1ko';
+    var SP_ANDROID_CLIENT_ID = 'kd1unb4b3q4t58fwlpcbzcbnm76a8fp';
     var SP_HEADER_NAMES = [
         'Client-ID',
         'Authorization',
@@ -45667,32 +45778,35 @@ dashboardButton.style.visibility = 'hidden';
         });
     }
 
-    // Proxys coupés :
+    // Proxys coupés (aligné sur ExoPlayerService.kt d'XtraPlus) :
     // - les jetons de la petite fenêtre picture-by-picture au-dessus du tchat sont annulés ;
-    // - en mode Swap+, le jeton principal "site" est demandé en "embed" (beaucoup moins de
-    //   pubs dès le départ, comme XtraPlus), avec repli automatique transparent sur "site" si refusé ;
-    // - en mode Swap classique, le lecteur principal garde son jeton natif "site" intact (2K/4K HEVC).
+    // - en mode Swap+, le jeton principal "site" est demandé en "embed" (repli auto sur "site") ;
+    // - en mode Swap normal, le jeton principal "site" est demandé en "popout" (moins de pubs
+    //   que "site" tout en gardant le 2K/4K HEVC natif, avec repli auto sur "site" si refusé).
     function spRewriteTokenBody(body, metaOut) {
         if (body.indexOf('PlaybackAccessToken') < 0) {
             return body;
         }
-        var wantEmbed = swapPlusOn();
-        if (!wantEmbed && body.indexOf('picture-by-picture') < 0) {
+        var targetPrimaryType = swapPlusOn() ? 'embed' : (classicSwapOn() ? 'popout' : null);
+        if (!targetPrimaryType && body.indexOf('picture-by-picture') < 0) {
             return body;
         }
-        function maybePromoteToEmbed(entry) {
-            if (!wantEmbed || !entry || !entry.variables) return entry;
+        function maybePromotePrimary(entry) {
+            if (!targetPrimaryType || !entry || !entry.variables) return entry;
             var vars = entry.variables;
             var pType = vars.playerType;
             var isLiveReq = vars.isLive === true || (vars.login && !vars.isVod);
             if (!isLiveReq || (pType && pType !== 'site')) return entry;
             var login = String(vars.login || '').trim().toLowerCase();
-            if (!login || login === 'tp9proxydashboard' || spSwapPlusIsEmbedBlocked(login)) return entry;
-            if (metaOut && Array.isArray(metaOut.embedChannels) && metaOut.embedChannels.indexOf(login) < 0) {
-                metaOut.embedChannels.push(login);
+            if (!login || login === 'tp9proxydashboard' || spSwapPlusIsEmbedBlocked(login, targetPrimaryType)) return entry;
+            if (metaOut) {
+                metaOut.promotedType = targetPrimaryType;
+                if (Array.isArray(metaOut.embedChannels) && metaOut.embedChannels.indexOf(login) < 0) {
+                    metaOut.embedChannels.push(login);
+                }
             }
             return Object.assign({}, entry, {
-                variables: Object.assign({}, vars, { playerType: 'embed' })
+                variables: Object.assign({}, vars, { playerType: targetPrimaryType })
             });
         }
         try {
@@ -45722,7 +45836,7 @@ dashboardButton.style.visibility = 'hidden';
                         outArr.push(entry);
                         continue;
                     }
-                    var nextEntry = maybePromoteToEmbed(entry);
+                    var nextEntry = maybePromotePrimary(entry);
                     if (nextEntry !== entry) {
                         changedArr = true;
                     }
@@ -45735,7 +45849,7 @@ dashboardButton.style.visibility = 'hidden';
             if (parsed && parsed.variables && parsed.variables.playerType === 'picture-by-picture') {
                 return '';
             }
-            var nextSingle = maybePromoteToEmbed(parsed);
+            var nextSingle = maybePromotePrimary(parsed);
             if (nextSingle !== parsed) {
                 return JSON.stringify(nextSingle);
             }
@@ -46016,9 +46130,10 @@ dashboardButton.style.visibility = 'hidden';
         if (swapPlusEmbedMeta && swapPlusOrigInit && p && typeof p.then === 'function') {
             var spRetryInit = swapPlusOrigInit;
             var spEmbedChs = swapPlusEmbedMeta.embedChannels;
+            var spPromotedType = swapPlusEmbedMeta.promotedType || 'embed';
             p = p.then(function (res) {
                 if (!res || !res.ok) {
-                    spEmbedChs.forEach(function (ch) { spSwapPlusMarkEmbedBlocked(ch, 'HTTP ' + (res ? res.status : 0)); });
+                    spEmbedChs.forEach(function (ch) { spSwapPlusMarkEmbedBlocked(ch, 'HTTP ' + (res ? res.status : 0), spPromotedType); });
                     return spNativeFetch.call(window, input, spRetryInit);
                 }
                 return res.clone().text().then(function (txt) {
@@ -46039,13 +46154,13 @@ dashboardButton.style.visibility = 'hidden';
                         }
                     } catch (eTokCheck) {}
                     if (needSiteFallback) {
-                        spEmbedChs.forEach(function (ch) { spSwapPlusMarkEmbedBlocked(ch, 'jeton forbidden'); });
+                        spEmbedChs.forEach(function (ch) { spSwapPlusMarkEmbedBlocked(ch, 'jeton forbidden', spPromotedType); });
                         return spNativeFetch.call(window, input, spRetryInit);
                     }
                     return res;
                 }).catch(function () { return res; });
             }, function () {
-                spEmbedChs.forEach(function (ch) { spSwapPlusMarkEmbedBlocked(ch, 'erreur réseau'); });
+                spEmbedChs.forEach(function (ch) { spSwapPlusMarkEmbedBlocked(ch, 'erreur réseau', spPromotedType); });
                 return spNativeFetch.call(window, input, spRetryInit);
             });
         }
@@ -46605,10 +46720,11 @@ dashboardButton.style.visibility = 'hidden';
     var spLastCleanSwapSegByCh = {};
     var SP_SWAP_CANDIDATES = [
         { playerType: 'autoplay', platform: 'android' },
+        { playerType: 'picture-by-picture', platform: 'web' },
         { playerType: 'embed', platform: 'web' },
-        { playerType: 'popout', platform: 'web' },
         { playerType: 'thunderdome', platform: 'web' },
-        { playerType: 'site', platform: 'web' }
+        { playerType: 'popout', platform: 'web' },
+        { playerType: 'frontpage', platform: 'web' }
     ];
     var spAutoplaySessionSeq = 0;
     var spAutoplayPdtZeroMs = 0;
@@ -46632,7 +46748,7 @@ dashboardButton.style.visibility = 'hidden';
     var spMainPostAdPdtZeroMs = 0;
     var spAutoplayRetriedFresh = false;
     var spLastBgPlayNudgeAt = 0;
-    var spAutoplayPrefetchMax = 2;
+    var spAutoplayPrefetchMax = 1;
     var spAutoplayPrefetchUrls = {};
     var spAutoplayPrefetchErrCount = 0;
     var spAutoplayPrewarmOnly = false;
@@ -46703,8 +46819,7 @@ dashboardButton.style.visibility = 'hidden';
         } catch (eVPlay) {}
     }
 
-    function spBuildAutoplayGqlHeaders() {
-        var forceRotateDeviceId = !!arguments[0];
+    function spBuildAutoplayGqlHeaders(forceRotateDeviceId, platform) {
         if (forceRotateDeviceId || !spAnonSwapDeviceId || spAnonSwapDeviceId === spDeviceId) {
             var chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
             var nextId = '';
@@ -46718,11 +46833,10 @@ dashboardButton.style.visibility = 'hidden';
         }
         // Jeton strictement anonyme et isolé de la session principale :
         // aucun Authorization (OAuth), aucun Client-Integrity / Client-Session-Id lié
-        // au compte connecté, et un X-Device-Id dédié distinct du lecteur principal.
+        // au compte connecté, et Client-ID Android d'XtraPlus pour les flux android/*.
         return {
-            'Client-ID': SP_CLIENT_ID,
+            'Client-ID': platform === 'android' ? SP_ANDROID_CLIENT_ID : SP_CLIENT_ID,
             'X-Device-Id': spAnonSwapDeviceId,
-            'Device-ID': spAnonSwapDeviceId,
             'Content-Type': 'application/json'
         };
     }
@@ -47136,9 +47250,12 @@ dashboardButton.style.visibility = 'hidden';
             if (videoGroup === 'audio_only') continue;
             var codecsMatch = line.match(/CODECS="([^"]+)"/);
             var codecs = codecsMatch ? codecsMatch[1] : '';
-            if (/hvc1|hev1/i.test(codecs)) continue;
+            if (/hvc1|hev1|av01/i.test(codecs)) continue;
+            if (/IVS-GROUPS/i.test(line) && /portrait/i.test(line)) continue;
             var resMatch = line.match(/RESOLUTION=(\d+)x(\d+)/);
+            var width = resMatch ? (parseInt(resMatch[1], 10) || 0) : 0;
             var height = resMatch ? (parseInt(resMatch[2], 10) || 0) : 0;
+            if (width > 0 && height > width) continue;
             var bwMatch = line.match(/BANDWIDTH=(\d+)/);
             var bw = bwMatch ? (parseInt(bwMatch[1], 10) || 0) : 0;
             var fpsMatch = line.match(/FRAME-RATE=([\d.]+)/);
@@ -47196,9 +47313,11 @@ dashboardButton.style.visibility = 'hidden';
         var fetchInit = {
             method: 'POST',
             credentials: useAuthFallback ? 'same-origin' : 'omit',
+            referrerPolicy: 'no-referrer',
+            cache: 'no-store',
             headers: useAuthFallback
                 ? spBuildAuthenticatedFallbackGqlHeaders()
-                : spBuildAutoplayGqlHeaders(!!forceRotateDevice),
+                : spBuildAutoplayGqlHeaders(!!forceRotateDevice, vars.platform),
             body: JSON.stringify(payload)
         };
         return spNativeFetch('https://gql.twitch.tv/gql', fetchInit)
@@ -47222,17 +47341,15 @@ dashboardButton.style.visibility = 'hidden';
     }
 
     function spBuildSwapMasterUrl(ch, token, cand) {
-        var pType = (cand && cand.playerType) || 'autoplay';
         var plat = (cand && cand.platform) || 'android';
-        return 'https://usher.ttvnw.net/api/channel/hls/' + encodeURIComponent(ch) + '.m3u8' +
+        return 'https://usher.ttvnw.net/api/v2/channel/hls/' + encodeURIComponent(ch) + '.m3u8' +
             '?allow_source=true&allow_audio_only=true&fast_bread=true' +
-            '&p=' + Math.floor(Math.random() * 999999) +
+            '&include_unavailable=true&multigroup_video=false' +
+            '&p=' + Math.floor(Math.random() * 9999999) +
             '&platform=' + encodeURIComponent(plat) +
-            '&player_backend=mediaplayer&playlist_include_framerate=true&reassignments_supported=true' +
-            '&player_type=' + encodeURIComponent(pType) +
+            '&playlist_include_framerate=true&supported_codecs=avc1' +
             '&sig=' + encodeURIComponent(token.signature) +
-            '&supported_codecs=avc1&token=' + encodeURIComponent(token.value) +
-            '&cdm=wv&player_version=1.28.0';
+            '&token=' + encodeURIComponent(token.value);
     }
 
     function spProbeSwapCandidate(ch, candIdx, verifyMediaClean, useAuthFallback, rotateDevice) {
@@ -47692,6 +47809,9 @@ dashboardButton.style.visibility = 'hidden';
         if (typeof audioNormScan === 'function') {
             audioNormScan();
         }
+        if (typeof audioNormSyncVolumeGain === 'function') {
+            audioNormSyncVolumeGain(next ? spAutoplayVideo : spPlaybackVideo());
+        }
         if (next && typeof expVodSyncHudIdle === 'function') {
             expVodSyncHudIdle();
         }
@@ -47764,7 +47884,7 @@ dashboardButton.style.visibility = 'hidden';
         spSwapAnchorWallMs = 0;
         spMainPostAdPdtZeroMs = 0;
         spAutoplayRetriedFresh = false;
-        spAutoplayPrefetchMax = 2;
+        spAutoplayPrefetchMax = 1;
         spAutoplayPrefetchUrls = {};
         spAutoplayPrefetchErrCount = 0;
         spAutoplayPrewarmOnly = false;
@@ -47912,7 +48032,7 @@ dashboardButton.style.visibility = 'hidden';
             }
             var activeCandIdx = typeof info.candidateIdx === 'number' ? info.candidateIdx : reqCandIdx;
             spAutoplayCandidateIdx = activeCandIdx;
-            spAutoplayPrefetchMax = 2;
+            spAutoplayPrefetchMax = 1;
             spAutoplayPrefetchUrls = {};
             spAutoplayPrefetchErrCount = 0;
             spSyncAutoplayQualityMeta(info.qualityLabel || '', info.playerType || 'autoplay');
@@ -47970,12 +48090,13 @@ dashboardButton.style.visibility = 'hidden';
                 var hlsCfg = {
                     enableWorker: false,
                     lowLatencyMode: true,
+                    startFragPrefetch: true,
                     backBufferLength: 12,
-                    maxBufferLength: 8,
-                    maxMaxBufferLength: 14,
-                    liveSyncDurationCount: 1.4,
-                    liveMaxLatencyDurationCount: 4.0,
-                    maxLiveSyncPlaybackRate: 1.03,
+                    maxBufferLength: 10,
+                    maxMaxBufferLength: 16,
+                    liveSyncDurationCount: 1.8,
+                    liveMaxLatencyDurationCount: 4.5,
+                    maxLiveSyncPlaybackRate: 1.02,
                     fragLoadPolicy: {
                         default: {
                             maxTimeToFirstByteMs: 4500,
@@ -48058,13 +48179,13 @@ dashboardButton.style.visibility = 'hidden';
                         recordBandwidthBytes(ch, bytes, null, { viaProxy: false });
                     }
                     spEnsureAutoplayPlaying();
-                    // Recale l'entrée même si le 1er segment tamponné (N-1) n'avait pas encore atteint
-                    // le PDT exact du direct ou si l'overlay a déjà dû s'afficher en urgence : dès que le
-                    // segment N contenant le PDT exact arrive (dans les 3,5 premières secondes), on cale dessus !
+                    // Recale l'entrée uniquement tant que le lecteur de secours est encore caché
+                    // (préchauffage silencieux) : ne jamais déplacer currentTime une fois visible
+                    // pour éviter tout freeze sur image clé (IDR) ou bégaiement audio en entrée de pub.
                     if (
                         !spAutoplayAlignedExact &&
-                        spMainAdBoundaryTime !== null &&
-                        (!spAutoplayVisible || (spAutoplayStartedWallMs > 0 && (Date.now() - spAutoplayStartedWallMs) < 3500))
+                        !spAutoplayVisible &&
+                        spMainAdBoundaryTime !== null
                     ) {
                         var mainV = spPlaybackVideo();
                         var targetPdt = spGetDesiredEntryPdt(mainV);
@@ -48765,7 +48886,8 @@ dashboardButton.style.visibility = 'hidden';
         if (data.type === 'spSwapPlusEmbed403') {
             if (data.channel && !scriptIsOff()) {
                 var chEmb = String(data.channel).trim().toLowerCase();
-                spSwapPlusMarkEmbedBlocked(chEmb, 'Usher HTTP 403');
+                var pType403 = data.playerType || (swapPlusOn() ? 'embed' : 'popout');
+                spSwapPlusMarkEmbedBlocked(chEmb, 'Usher HTTP 403', pType403);
                 var nowEmb = Date.now();
                 if (
                     activeTargetCh &&
