@@ -1430,7 +1430,7 @@
             hideTwitchTurbo: false,
             proxiesEnabled: false,
             proxyAdsOnly: false,
-            swapPlus: true,
+            swapPlus: false,
             experimentalVodAdblock: false,
             showVodChatSyncBadge: false,
             scriptOff: false,

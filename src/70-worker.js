@@ -42,9 +42,24 @@
                                 event.data &&
                                 event.data.type === 'config'
                             ) {
+                                var __tp_prevVsp = (typeof __vsp_on === 'function') ? __vsp_on() : false;
                                 __tp_config =
                                     event.data.config;
                                 __tp_channelAll403 = {};
+                                var __tp_nextVsp = (typeof __vsp_on === 'function') ? __vsp_on() : false;
+                                if (
+                                    __tp_prevVsp !== __tp_nextVsp &&
+                                    typeof __sp_streams === 'object' &&
+                                    __sp_streams
+                                ) {
+                                    Object.keys(__sp_streams).forEach(function(ch){
+                                        var st = __sp_streams[ch];
+                                        if (st && typeof __sp_forget === 'function') {
+                                            __sp_forget(st);
+                                        }
+                                        delete __sp_streams[ch];
+                                    });
+                                }
                                 if (
                                     typeof __sp_streams === 'object' &&
                                     __sp_streams &&
@@ -2064,13 +2079,14 @@
                     }
                     var info = __sp_streams[channel];
                     if (info) {
-                        var recentlyActive = (
+                        var sameEngineMaster = Boolean(info.fromSwapPlus) === Boolean(vspActiveForUsher);
+                        var recentlyActive = sameEngineMaster && (
                             (info.lastSeenAt && (Date.now() - info.lastSeenAt) < 45000) ||
                             (info.lastReload && (Date.now() - info.lastReload) < 45000) ||
                             (info.lastEndAt && (Date.now() - info.lastEndAt) < 45000)
                         );
                         var alive = recentlyActive && !vspActiveForUsher;
-                        if (!alive && !vspActiveForUsher) {
+                        if (!alive && sameEngineMaster && !vspActiveForUsher) {
                             try {
                                 alive = info.list.length > 0 &&
                                     (await __tp_originalFetch(info.list[0].url)).status === 200;
@@ -2084,6 +2100,7 @@
                     if (!info) {
                         __sp_reloaded = false;
                         info = __sp_readMaster(channel, text, url);
+                        info.fromSwapPlus = Boolean(vspActiveForUsher);
                         __sp_streams[channel] = info;
                     }
                     info.lastSeenAt = Date.now();
