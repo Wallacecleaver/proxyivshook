@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitch Guard
 // @namespace    twitch-guard
-// @version      1.15.5
+// @version      1.16.0
 // @author       razeNFR
 // @description  Twitch Guard : bloque les pubs Twitch (Adblock Swap+/Swap/VOD & Proxys), débloque les VOD sub-only, récupère l'audio DMCA, retour arrière live (DVR), émotes BTTV/7TV/FFZ et dashboard de statistiques
 // @match        https://www.twitch.tv/*
@@ -14,6 +14,10 @@
 // ==/UserScript==
 
 // ==Changelog==
+// 1.16.0
+// - Retour d'« Adblock (Swap) » comme mode par défaut et déblocage instantané du 1440p / 4K HEVC lors du passage de Swap+ vers Swap normal sans recharger la page (purge automatique du cache master H.264 dans le Worker dès le changement de mode) || Restored "Adblock (Swap)" as the default mode and fixed instant 1440p / 4K HEVC unlock when switching from Swap+ to Classic Swap without reloading the page (automatically purges the Swap+ H.264 cached master inside the Worker on mode switch)
+// - Architecture modulaire & nettoyage complet (zéro régression) : découpage du dépôt en 11 modules src/ compilés par build.js, suppression de 15 fonctions mortes, déduplication stricte des règles CSS masquées, unification du hook history.pushState/replaceState et du lecteur twilight.user || Modular architecture & full code cleanup (zero regression): split repository into 11 src/ modules built via build.js, removed 15 dead functions, deduplicated strictly shadowed CSS rules, and unified history.pushState/replaceState and twilight.user readers
+// - Optimisations CPU / RAM en live et en arrière-plan : fusion des deux MutationObserver plein-document en un seul observateur global filtré hors tchat, et mise en veille automatique des timers purement visuels lorsque l'onglet est masqué (tout en gardant actifs les stats, la qualité arrière-plan et les bloqueurs de pub) || Live & background CPU/RAM optimizations: merged the two full-document MutationObservers into a single chat-filtered global observer and paused purely visual UI timers while the tab is hidden (while keeping stats, background quality, and adblockers fully active)
 // 1.15.5
 // - Nouvelle option « Exclure les lives de « Reprendre la lecture » » (Lecteur & Son, désactivée par défaut, inspirée de TvVodHistorySync dans XtraPlus) : bloque en amont le suivi UpdateUserViewedVideo pendant un live, filtre immédiatement les archives de lives en cours ou regardés dans « Reprendre la lecture » et remet leur position à 0 côté serveur Twitch à la sortie du stream (nettoyant aussi XtraPlus et l'app mobile), sans jamais toucher aux vraies VOD ouvertes manuellement sur /videos/ || New "Exclude lives from 'Continue Watching'" option (Player & Audio, off by default, inspired by TvVodHistorySync in XtraPlus): blocks UpdateUserViewedVideo tracking while watching live streams, immediately filters ongoing or watched live archives from Continue Watching, and resets their position to 0 on Twitch's servers when leaving a live (keeping web, XtraPlus, and mobile clean) without ever affecting real VODs opened manually on /videos/
 // 1.15.4
@@ -143,7 +147,7 @@
         Math.random().toString(36).substring(2, 9);
 
     // Doit être tenu à jour avec le @version de l'en-tête du script.
-    var CURRENT_VERSION = '1.15.5';
+    var CURRENT_VERSION = '1.16.0';
 
     // Même URL que @updateURL : contient toujours la dernière version
     // publiée. On la relit nous-même (plutôt que de compter sur le
