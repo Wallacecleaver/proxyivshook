@@ -16905,7 +16905,7 @@ function showAddProxyForm() {
     var twitchUIScanLast = 0;
 
     function scheduleTwitchUIScan(records) {
-        if (scriptIsOff() || twitchUIScanPending) {
+        if (scriptIsOff() || twitchUIScanPending || (typeof document !== 'undefined' && document.hidden)) {
             return;
         }
         if (mutationsOnlyInChat(records)) {
@@ -16973,10 +16973,8 @@ function showAddProxyForm() {
     }
 
     function startTwitchUIHider() {
-        new MutationObserver(scheduleTwitchUIScan).observe(
-            document.documentElement,
-            { childList: true, subtree: true }
-        );
+        // L'observation DOM globale est unifiée dans le MutationObserver unique
+        // d'initUI() (document.body) pour éviter deux observateurs subtree concurrents.
         scheduleTwitchUIScan();
     }
 
@@ -34211,12 +34209,24 @@ dashboardButton.style.visibility = 'hidden';
         statsDashboard.querySelector('.tp9s-reset-stats')
             .addEventListener('click', resetStatsData);
 
-        setInterval(refreshLiveThroughput, 5000);
+        setInterval(function () {
+            if (typeof document !== 'undefined' && document.hidden) return;
+            refreshLiveThroughput();
+        }, 5000);
 
         // Une seconde : c'est le pas du chiffre le plus fin affiché.
         // La fonction sort d'elle-même dès que l'onglet Streamers
-        // n'est pas à l'écran.
-        setInterval(refreshLiveStreamerRows, 1000);
+        // n'est pas à l'écran (ou si l'onglet navigateur est masqué).
+        setInterval(function () {
+            if (typeof document !== 'undefined' && document.hidden) return;
+            refreshLiveStreamerRows();
+        }, 1000);
+
+        document.addEventListener('visibilitychange', function () {
+            if (document.hidden) return;
+            refreshLiveThroughput();
+            refreshLiveStreamerRows();
+        });
 
         // Délégué : le contenu (cartes, tableaux, ...) est
         // reconstruit à chaque rendu, on écoute donc au niveau du
@@ -66943,11 +66953,14 @@ dashboardButton.style.visibility = 'hidden';
         setInterval(sansProxyBufferTick, 600);
 
         var observer = new MutationObserver(function (records) {
-            // Un message de tchat ne déplace pas le bouton.
+            // Un message de tchat ne déplace ni le bouton ni les éléments globaux d'UI.
             if (mutationsOnlyInChat(records)) {
                 return;
             }
-            throttledPositionPlayerUI();
+            if (!document.hidden) {
+                scheduleTwitchUIScan();
+                throttledPositionPlayerUI();
+            }
         });
 
         observer.observe(document.body, {
@@ -66957,8 +66970,16 @@ dashboardButton.style.visibility = 'hidden';
 
         window.addEventListener('resize', rafPositionPlayerUI);
         window.addEventListener('scroll', rafPositionPlayerUI, true);
+        document.addEventListener('visibilitychange', function () {
+            if (document.hidden) return;
+            scheduleTwitchUIScan();
+            rafPositionPlayerUI();
+        });
 
-        setInterval(positionPlayerUI, 1500);
+        setInterval(function () {
+            if (document.hidden) return;
+            positionPlayerUI();
+        }, 1500);
 
         // Re-test périodique en arrière-plan : autoTestOnLoad()
         // gère déjà lui-même le cooldown via "Re-test auto",

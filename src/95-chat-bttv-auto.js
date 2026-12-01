@@ -11693,11 +11693,14 @@
         setInterval(sansProxyBufferTick, 600);
 
         var observer = new MutationObserver(function (records) {
-            // Un message de tchat ne déplace pas le bouton.
+            // Un message de tchat ne déplace ni le bouton ni les éléments globaux d'UI.
             if (mutationsOnlyInChat(records)) {
                 return;
             }
-            throttledPositionPlayerUI();
+            if (!document.hidden) {
+                scheduleTwitchUIScan();
+                throttledPositionPlayerUI();
+            }
         });
 
         observer.observe(document.body, {
@@ -11707,8 +11710,16 @@
 
         window.addEventListener('resize', rafPositionPlayerUI);
         window.addEventListener('scroll', rafPositionPlayerUI, true);
+        document.addEventListener('visibilitychange', function () {
+            if (document.hidden) return;
+            scheduleTwitchUIScan();
+            rafPositionPlayerUI();
+        });
 
-        setInterval(positionPlayerUI, 1500);
+        setInterval(function () {
+            if (document.hidden) return;
+            positionPlayerUI();
+        }, 1500);
 
         // Re-test périodique en arrière-plan : autoTestOnLoad()
         // gère déjà lui-même le cooldown via "Re-test auto",

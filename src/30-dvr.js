@@ -4615,7 +4615,7 @@
     var twitchUIScanLast = 0;
 
     function scheduleTwitchUIScan(records) {
-        if (scriptIsOff() || twitchUIScanPending) {
+        if (scriptIsOff() || twitchUIScanPending || (typeof document !== 'undefined' && document.hidden)) {
             return;
         }
         if (mutationsOnlyInChat(records)) {
@@ -4683,10 +4683,8 @@
     }
 
     function startTwitchUIHider() {
-        new MutationObserver(scheduleTwitchUIScan).observe(
-            document.documentElement,
-            { childList: true, subtree: true }
-        );
+        // L'observation DOM globale est unifiée dans le MutationObserver unique
+        // d'initUI() (document.body) pour éviter deux observateurs subtree concurrents.
         scheduleTwitchUIScan();
     }
 

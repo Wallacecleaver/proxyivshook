@@ -128,12 +128,24 @@
         statsDashboard.querySelector('.tp9s-reset-stats')
             .addEventListener('click', resetStatsData);
 
-        setInterval(refreshLiveThroughput, 5000);
+        setInterval(function () {
+            if (typeof document !== 'undefined' && document.hidden) return;
+            refreshLiveThroughput();
+        }, 5000);
 
         // Une seconde : c'est le pas du chiffre le plus fin affiché.
         // La fonction sort d'elle-même dès que l'onglet Streamers
-        // n'est pas à l'écran.
-        setInterval(refreshLiveStreamerRows, 1000);
+        // n'est pas à l'écran (ou si l'onglet navigateur est masqué).
+        setInterval(function () {
+            if (typeof document !== 'undefined' && document.hidden) return;
+            refreshLiveStreamerRows();
+        }, 1000);
+
+        document.addEventListener('visibilitychange', function () {
+            if (document.hidden) return;
+            refreshLiveThroughput();
+            refreshLiveStreamerRows();
+        });
 
         // Délégué : le contenu (cartes, tableaux, ...) est
         // reconstruit à chaque rendu, on écoute donc au niveau du
