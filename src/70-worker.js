@@ -1933,10 +1933,6 @@
                 codecs = String(codecs || "");
                 return codecs.indexOf("hev") === 0 || codecs.indexOf("hvc") === 0;
             }
-            function __sp_isAvc(codecs){
-                codecs = String(codecs || "");
-                return codecs.indexOf("avc") === 0 || codecs.indexOf("av0") === 0;
-            }
             function __sp_area(resolution){
                 var parts = String(resolution || "").split("x");
                 return (Number(parts[0]) || 0) * (Number(parts[1]) || 0);
@@ -2169,25 +2165,6 @@
                         }
                     };
                     __sp_post({ type: "spGql", id: id, body: JSON.stringify(body) });
-                });
-            }
-            function __sp_token(channel, type){
-                return __sp_gql({
-                    operationName: "PlaybackAccessToken",
-                    variables: {
-                        isLive: true,
-                        login: channel,
-                        isVod: false,
-                        vodID: "",
-                        playerType: type,
-                        platform: type === "autoplay" ? "android" : "web"
-                    },
-                    extensions: {
-                        persistedQuery: {
-                            version: 1,
-                            sha256Hash: __sp_TOKEN_HASH
-                        }
-                    }
                 });
             }
             // Le rendu du secours le plus proche de celui qu'on regarde
@@ -2587,15 +2564,6 @@
                     out.push(ln);
                 }
                 return out.join(__sp_NL);
-            }
-            function __sp_typeLabel(type){
-                if (type === "autoplay") {
-                    return "lecteur autoplay sans pub";
-                }
-                if (type === "proxy") {
-                    return "proxy";
-                }
-                return type;
             }
             // Diagnostic : ce que Twitch annonce de la pub à l'avance
             // (durée, nombre de pubs de la coupure), pour savoir si on

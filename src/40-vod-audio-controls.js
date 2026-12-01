@@ -1260,10 +1260,6 @@
     // recevrait donc aucun survol. On compare la position du
     // curseur au cadre de l'habillage, qui épouse déjà le lecteur.
 
-    function dvrBarElement() {
-        return dvrNativeBar;
-    }
-
     function dvrShowBar() {
         // Twitch owns visibility of the entire controls container.
     }
@@ -2096,10 +2092,6 @@
         );
     }
 
-    function dvrNoteTwitchQualityState() {
-        dvrTwitchQualityWasOpen = dvrTwitchQualityOpen();
-    }
-
     function dvrOpenTwitchQuality() {
         var wasOpen = dvrTwitchQualityWasOpen;
 
@@ -2158,20 +2150,6 @@
             },
             140
         );
-    }
-
-    function dvrClickTwitchControl(name, label) {
-        var button = dvrTwitchControl(name);
-
-        if (!button) {
-            dvrSetStatus('Twitch ne propose pas « ' + label + ' » ici.', true);
-
-            return;
-        }
-
-        try {
-            button.click();
-        } catch (e) {}
     }
 
     function dvrBindVideoEvents(video) {
@@ -3660,17 +3638,6 @@
         showTooltipFor(wrap);
     }
 
-    function dvrTimelineTitle() {
-        return (
-            tt('Position dans le passé', 'Position in the past') +
-            (
-                dvrHoverOffset === null
-                    ? ''
-                    : ' : ' + dvrFormatHover(dvrHoverOffset)
-            )
-        );
-    }
-
     // ------------------------------------------------------------
     // Miniatures au survol de la timeline DVR (façon TvSeekPreview XtraPlus)
     // ------------------------------------------------------------
@@ -4187,27 +4154,6 @@
     // Pourquoi la barre ne répond pas. « Rien à rejouer » tout court
     // laisserait croire à une panne, alors qu'il n'y a le plus
     // souvent qu'à attendre quelques secondes.
-    function dvrTimelineIdleTip() {
-        var channel = dvrChannelInUse;
-
-        if (dvrVodPendingFor(channel)) {
-            return tt('Recherche d\'un enregistrement en cours…', 'Looking for a recording…');
-        }
-
-        if (isDvrChannelArmed(channel) && !dvrMemoryBlocked(channel)) {
-            return (
-                tt('La mémoire enregistre : ', 'Memory recording: ') +
-                Math.round(dvrBufferRawDepthFor(channel)) +
-                tt(' s sur les ', ' s of the ') + DVR_MIN_BUFFER_SECONDS +
-                tt(' s qu\'il faut pour pouvoir reculer d\'un cran.', ' s needed to go back one step.')
-            );
-        }
-
-        return (
-            tt('Aucun VOD exploitable sur cette chaîne, et la mémoire n\'est pas armée : arme-la dans les réglages (roue dentée).', 'No usable VOD on this channel and memory is off: turn it on in the player settings.')
-        );
-    }
-
     function dvrStartTicker() {
         dvrStopTicker();
 
@@ -5083,13 +5029,6 @@
     var vodAimedAt = 0;
     var vodAimedVideo = null;
     var lastKnownVodRouteId = null;
-
-    function vodMenusOpen() {
-        return !!(
-            (vodSettingsFloat && vodSettingsFloat.classList.contains('tp9dvr-menu-on')) ||
-            (vodSpeedFloat && vodSpeedFloat.classList.contains('tp9dvr-menu-on'))
-        );
-    }
 
     function vodCloseMenus() {
         if (vodSettingsFloat) vodSettingsFloat.classList.remove('tp9dvr-menu-on');

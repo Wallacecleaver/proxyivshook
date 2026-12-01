@@ -2648,12 +2648,6 @@
         return true;
     }
 
-    // La vidéo qu'on entend : celle de Twitch en direct, la
-    // nôtre dans le passé.
-    function dvrActiveVideo() {
-        return dvrIsLive() ? dvrLiveVideo : dvrVideo;
-    }
-
     var spAutoplayOverlay = null;
     var spAutoplayVideo = null;
     var spAutoplayMutingMain = false;
@@ -6815,20 +6809,6 @@
     // seconde en défilement rapide — d'où le cache court, sur le
     // modèle de dvrTwitchBarCache.
     var dvrPlayerCache = { at: 0, value: null };
-
-    function dvrCachedPlayer() {
-        var now = Date.now();
-
-        if (now - dvrPlayerCache.at < 500) {
-            return dvrPlayerCache.value;
-        }
-
-        dvrPlayerCache.at = now;
-
-        dvrPlayerCache.value = findPlayer();
-
-        return dvrPlayerCache.value;
-    }
 
     // ------------------------------------------------------------
     // Choix et chargement de la source

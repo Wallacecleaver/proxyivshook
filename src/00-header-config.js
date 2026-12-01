@@ -156,6 +156,18 @@
     var DEFAULT_TIMEOUT = 2000;
     var DEFAULT_CACHE_DELAY = 60;
 
+    function readTwitchStoredUser() {
+        try {
+            if (typeof localStorage === 'undefined' || !localStorage) return null;
+            var raw = localStorage.getItem('twilight.user');
+            if (!raw) return null;
+            var parsed = JSON.parse(raw);
+            return parsed && typeof parsed === 'object' ? parsed : null;
+        } catch (e) {
+            return null;
+        }
+    }
+
     var DEFAULT_PROXIES = [
         {
             id: 'luminous-eu',

@@ -515,7 +515,15 @@
         var originalPushState = history.pushState;
         var originalReplaceState = history.replaceState;
 
-        history.pushState = function () {
+        history.pushState = function (state, title, url) {
+            if (
+                typeof expVodRaidHookInstalled !== 'undefined' &&
+                expVodRaidHookInstalled &&
+                typeof expVodTryInterceptRaidUrl === 'function' &&
+                expVodTryInterceptRaidUrl(url)
+            ) {
+                return;
+            }
             var result = originalPushState.apply(this, arguments);
 
             window.dispatchEvent(new Event('tp9-locationchange'));
@@ -523,7 +531,15 @@
             return result;
         };
 
-        history.replaceState = function () {
+        history.replaceState = function (state, title, url) {
+            if (
+                typeof expVodRaidHookInstalled !== 'undefined' &&
+                expVodRaidHookInstalled &&
+                typeof expVodTryInterceptRaidUrl === 'function' &&
+                expVodTryInterceptRaidUrl(url)
+            ) {
+                return;
+            }
             var result = originalReplaceState.apply(this, arguments);
 
             window.dispatchEvent(new Event('tp9-locationchange'));

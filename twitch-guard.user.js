@@ -156,6 +156,18 @@
     var DEFAULT_TIMEOUT = 2000;
     var DEFAULT_CACHE_DELAY = 60;
 
+    function readTwitchStoredUser() {
+        try {
+            if (typeof localStorage === 'undefined' || !localStorage) return null;
+            var raw = localStorage.getItem('twilight.user');
+            if (!raw) return null;
+            var parsed = JSON.parse(raw);
+            return parsed && typeof parsed === 'object' ? parsed : null;
+        } catch (e) {
+            return null;
+        }
+    }
+
     var DEFAULT_PROXIES = [
         {
             id: 'luminous-eu',
@@ -14926,12 +14938,6 @@ function showAddProxyForm() {
         return true;
     }
 
-    // La vidéo qu'on entend : celle de Twitch en direct, la
-    // nôtre dans le passé.
-    function dvrActiveVideo() {
-        return dvrIsLive() ? dvrLiveVideo : dvrVideo;
-    }
-
     var spAutoplayOverlay = null;
     var spAutoplayVideo = null;
     var spAutoplayMutingMain = false;
@@ -19094,20 +19100,6 @@ function showAddProxyForm() {
     // modèle de dvrTwitchBarCache.
     var dvrPlayerCache = { at: 0, value: null };
 
-    function dvrCachedPlayer() {
-        var now = Date.now();
-
-        if (now - dvrPlayerCache.at < 500) {
-            return dvrPlayerCache.value;
-        }
-
-        dvrPlayerCache.at = now;
-
-        dvrPlayerCache.value = findPlayer();
-
-        return dvrPlayerCache.value;
-    }
-
     // ------------------------------------------------------------
     // Choix et chargement de la source
     // ------------------------------------------------------------
@@ -20641,10 +20633,6 @@ function showAddProxyForm() {
     // recevrait donc aucun survol. On compare la position du
     // curseur au cadre de l'habillage, qui épouse déjà le lecteur.
 
-    function dvrBarElement() {
-        return dvrNativeBar;
-    }
-
     function dvrShowBar() {
         // Twitch owns visibility of the entire controls container.
     }
@@ -21477,10 +21465,6 @@ function showAddProxyForm() {
         );
     }
 
-    function dvrNoteTwitchQualityState() {
-        dvrTwitchQualityWasOpen = dvrTwitchQualityOpen();
-    }
-
     function dvrOpenTwitchQuality() {
         var wasOpen = dvrTwitchQualityWasOpen;
 
@@ -21539,20 +21523,6 @@ function showAddProxyForm() {
             },
             140
         );
-    }
-
-    function dvrClickTwitchControl(name, label) {
-        var button = dvrTwitchControl(name);
-
-        if (!button) {
-            dvrSetStatus('Twitch ne propose pas « ' + label + ' » ici.', true);
-
-            return;
-        }
-
-        try {
-            button.click();
-        } catch (e) {}
     }
 
     function dvrBindVideoEvents(video) {
@@ -23041,17 +23011,6 @@ function showAddProxyForm() {
         showTooltipFor(wrap);
     }
 
-    function dvrTimelineTitle() {
-        return (
-            tt('Position dans le passé', 'Position in the past') +
-            (
-                dvrHoverOffset === null
-                    ? ''
-                    : ' : ' + dvrFormatHover(dvrHoverOffset)
-            )
-        );
-    }
-
     // ------------------------------------------------------------
     // Miniatures au survol de la timeline DVR (façon TvSeekPreview XtraPlus)
     // ------------------------------------------------------------
@@ -23568,27 +23527,6 @@ function showAddProxyForm() {
     // Pourquoi la barre ne répond pas. « Rien à rejouer » tout court
     // laisserait croire à une panne, alors qu'il n'y a le plus
     // souvent qu'à attendre quelques secondes.
-    function dvrTimelineIdleTip() {
-        var channel = dvrChannelInUse;
-
-        if (dvrVodPendingFor(channel)) {
-            return tt('Recherche d\'un enregistrement en cours…', 'Looking for a recording…');
-        }
-
-        if (isDvrChannelArmed(channel) && !dvrMemoryBlocked(channel)) {
-            return (
-                tt('La mémoire enregistre : ', 'Memory recording: ') +
-                Math.round(dvrBufferRawDepthFor(channel)) +
-                tt(' s sur les ', ' s of the ') + DVR_MIN_BUFFER_SECONDS +
-                tt(' s qu\'il faut pour pouvoir reculer d\'un cran.', ' s needed to go back one step.')
-            );
-        }
-
-        return (
-            tt('Aucun VOD exploitable sur cette chaîne, et la mémoire n\'est pas armée : arme-la dans les réglages (roue dentée).', 'No usable VOD on this channel and memory is off: turn it on in the player settings.')
-        );
-    }
-
     function dvrStartTicker() {
         dvrStopTicker();
 
@@ -24464,13 +24402,6 @@ function showAddProxyForm() {
     var vodAimedAt = 0;
     var vodAimedVideo = null;
     var lastKnownVodRouteId = null;
-
-    function vodMenusOpen() {
-        return !!(
-            (vodSettingsFloat && vodSettingsFloat.classList.contains('tp9dvr-menu-on')) ||
-            (vodSpeedFloat && vodSpeedFloat.classList.contains('tp9dvr-menu-on'))
-        );
-    }
 
     function vodCloseMenus() {
         if (vodSettingsFloat) vodSettingsFloat.classList.remove('tp9dvr-menu-on');
@@ -25853,9 +25784,6 @@ dashboardButton.style.visibility = 'hidden';
                 outline: none;
                 box-shadow: none;
                 opacity: 1;
-                transition:
-                    background-color .12s ease,
-                    color .12s ease;
             }
 
             #tp9-player-button:hover {
@@ -25869,7 +25797,6 @@ dashboardButton.style.visibility = 'hidden';
             #tp9-player-button:active {
                 background-color:
                     rgba(0, 0, 0, .85);
-                transform: none;
             }
 
             #tp9-player-button:focus-visible {
@@ -25893,25 +25820,8 @@ dashboardButton.style.visibility = 'hidden';
             ===================================================== */
 
             #tp9-dashboard {
-                display: none;
                 z-index: 2147483647;
-                width: 340px;
-                max-height: 470px;
                 overflow: hidden;
-                color: #fff;
-                background:
-                    rgba(15,15,15,.97);
-                border:
-                    1px solid rgba(255,255,255,.15);
-                border-radius: 12px;
-                box-shadow:
-                    0 10px 40px rgba(0,0,0,.65);
-                font-family:
-                    Arial,
-                    sans-serif;
-                font-size: 13px;
-                backdrop-filter:
-                    blur(12px);
             }
 
             .tp9-header {
@@ -25919,7 +25829,6 @@ dashboardButton.style.visibility = 'hidden';
                 align-items: center;
                 justify-content: space-between;
                 padding: 12px 15px;
-                background: linear-gradient(180deg, rgba(145,71,255,.1), transparent);
                 border-bottom:
                     1px solid rgba(255,255,255,.1);
             }
@@ -26107,8 +26016,6 @@ dashboardButton.style.visibility = 'hidden';
                 display: flex;
                 align-items: center;
                 justify-content: space-between;
-                padding: 8px 10px 8px 12px;
-                margin-bottom: 6px;
                 border-radius: 9px;
                 border: 1px solid rgba(255,255,255,.06);
                 background:
@@ -26128,13 +26035,10 @@ dashboardButton.style.visibility = 'hidden';
                 bottom: 0;
                 left: 0;
                 width: 3px;
-                background: var(--accent);
                 opacity: .9;
             }
 
             .tp9-proxy:hover {
-                background:
-                    rgba(255,255,255,.08);
                 border-color:
                     color-mix(in srgb, var(--accent) 45%, transparent);
                 transform: translateX(1px);
@@ -26155,26 +26059,19 @@ dashboardButton.style.visibility = 'hidden';
                 align-items: center;
                 min-width: 0;
                 flex: 1;
-                gap: 9px;
             }
 
             .tp9-enabled {
                 flex: 0 0 auto;
-                width: 15px;
-                height: 15px;
                 accent-color: var(--accent);
                 cursor: pointer;
             }
 
             .tp9-proxy-avatar {
                 flex: 0 0 auto;
-                width: 28px;
-                height: 28px;
-                border-radius: 9px;
                 display: flex;
                 align-items: center;
                 justify-content: center;
-                font-size: 13px;
                 background:
                     color-mix(in srgb, var(--accent) 22%, transparent);
                 box-shadow:
@@ -26210,12 +26107,9 @@ dashboardButton.style.visibility = 'hidden';
             .tp9-status {
                 display: inline-flex;
                 align-items: center;
-                margin-top: 4px;
-                padding: 2px 7px;
                 border-radius: 999px;
                 color: #999;
                 background: rgba(255,255,255,.05);
-                font-size: 10.5px;
                 font-weight: 600;
                 white-space: nowrap;
             }
@@ -26288,7 +26182,6 @@ dashboardButton.style.visibility = 'hidden';
             .tp9-proxy-title-row {
                 display: flex;
                 align-items: center;
-                justify-content: space-between;
             }
 
             .tp9-proxy-count {
@@ -26348,14 +26241,7 @@ dashboardButton.style.visibility = 'hidden';
                 font-size: 12px;
             }
 
-            .tp9-add-proxy:hover {
-                background:
-                    rgba(255,255,255,.06);
-                color: white;
-                border-color:
-                    rgba(255,255,255,.28);
-            }
-
+            
             .tp9-divider {
                 height: 1px;
                 background:
@@ -26383,11 +26269,7 @@ dashboardButton.style.visibility = 'hidden';
                 transition: background-color .12s ease, border-color .12s ease;
             }
 
-            .tp9-toggle-row:hover {
-                background: rgba(255,255,255,.07);
-                border-color: rgba(255,255,255,.1);
-            }
-
+            
             .tp9-toggle-label {
                 display: flex;
                 align-items: center;
@@ -26435,10 +26317,7 @@ dashboardButton.style.visibility = 'hidden';
                 transition: transform .15s ease, background-color .15s ease;
             }
 
-            .tp9-switch input:checked + .tp9-switch-track {
-                background: rgba(145,71,255,.55);
-            }
-
+            
             .tp9-switch input:checked + .tp9-switch-track::before {
                 transform: translateX(14px);
                 background: #fff;
@@ -26506,8 +26385,6 @@ dashboardButton.style.visibility = 'hidden';
                 padding: 9px;
                 border: 1px solid rgba(255,255,255,.08);
                 border-radius: 8px;
-                background:
-                    rgba(255,255,255,.05);
                 color: #ddd;
                 font-size: 12.5px;
                 font-weight: 600;
@@ -26518,15 +26395,8 @@ dashboardButton.style.visibility = 'hidden';
                     transform .1s ease;
             }
 
-            .tp9-actions button:hover {
-                background:
-                    rgba(255,255,255,.1);
-            }
-
-            .tp9-actions button:active {
-                transform: scale(.97);
-            }
-
+            
+            
             .tp9-actions button:disabled {
                 opacity: .6;
                 cursor: not-allowed;
@@ -26548,24 +26418,15 @@ dashboardButton.style.visibility = 'hidden';
             }
 
             .tp9-test {
-                background: rgba(145,71,255,.18) !important;
-                border-color: rgba(145,71,255,.4) !important;
                 color: #bf94ff !important;
             }
 
-            .tp9-test:hover {
-                background: rgba(145,71,255,.28) !important;
-            }
-
+            
             .tp9-reset {
                 color: #ff8a8a !important;
             }
 
-            .tp9-reset:hover {
-                background: rgba(255,70,70,.14) !important;
-                border-color: rgba(255,70,70,.35) !important;
-            }
-
+            
             .tp9-actions-secondary {
                 margin-top: 7px;
             }
@@ -26573,27 +26434,14 @@ dashboardButton.style.visibility = 'hidden';
             .tp9-open-stats {
                 width: 100%;
                 margin-top: 12px;
-                padding: 10px;
-                border: 0;
                 border-radius: 8px;
-                background:
-                    linear-gradient(135deg, #9147ff, #772ce8);
-                color: white;
                 font-weight: 700;
                 font-size: 12.5px;
                 cursor: pointer;
-                box-shadow: 0 4px 14px rgba(145,71,255,.3);
-                transition: filter .12s ease, transform .1s ease;
             }
 
-            .tp9-open-stats:hover {
-                filter: brightness(1.1);
-            }
-
-            .tp9-open-stats:active {
-                transform: scale(.98);
-            }
-
+            
+            
             /* =====================================================
                FORMULAIRE AJOUT
             ===================================================== */
@@ -26712,10 +26560,7 @@ dashboardButton.style.visibility = 'hidden';
                     transform .1s ease;
             }
 
-            .tp9-add-form-actions button:active {
-                transform: scale(.97);
-            }
-
+            
             .tp9-cancel-add {
                 border: 1px solid rgba(255,255,255,.1);
                 background: rgba(255,255,255,.05);
@@ -26895,11 +26740,7 @@ dashboardButton.style.visibility = 'hidden';
                 transform: var(--tp9-press-pop);
             }
 
-            .tp9-actions button:hover {
-                transform: var(--tp9-lift);
-                box-shadow: 0 3px 10px rgba(0,0,0,.28);
-            }
-
+            
             /* Écrit APRÈS le :hover : sans ça le survol, qui
                s'applique aussi pendant le clic, gagnerait la
                cascade et l'enfoncement ne se verrait jamais. */
@@ -26929,17 +26770,8 @@ dashboardButton.style.visibility = 'hidden';
                 transform: var(--tp9-slide);
             }
 
-            .tp9-open-stats:hover {
-                filter: brightness(1.08);
-                transform: var(--tp9-lift);
-                box-shadow: 0 6px 18px rgba(145,71,255,.45);
-            }
-
-            .tp9-open-stats:active {
-                transform: var(--tp9-press);
-                box-shadow: 0 2px 8px rgba(145,71,255,.3);
-            }
-
+            
+            
             .tp9-confirm-add:hover {
                 transform: var(--tp9-lift);
                 box-shadow: 0 6px 18px rgba(145,71,255,.4);
@@ -27209,28 +27041,14 @@ dashboardButton.style.visibility = 'hidden';
                 gap: 7px;
                 margin: 0 0 12px;
                 padding: 11px;
-                background:
-                    linear-gradient(120deg, #a970ff, #772ce8 55%, #5b21b6);
 
                 /* Le dégradé est deux fois plus large que le bouton :
                    au survol on le fait GLISSER au lieu d'éclaircir
                    la couleur, ce qui se voit nettement plus. */
 
-                background-size: 200% 100%;
-                background-position: 0 0;
-                transition:
-                    background-position .35s ease,
-                    box-shadow .15s ease,
-                    transform .12s ease;
             }
 
-            .tp9-open-stats:hover {
-                filter: none;
-                background-position: 100% 0;
-                transform: var(--tp9-lift);
-                box-shadow: 0 8px 22px rgba(145,71,255,.5);
-            }
-
+            
             /* =====================================================
                BOUTONS D'ACTION
             ===================================================== */
@@ -27550,12 +27368,6 @@ dashboardButton.style.visibility = 'hidden';
                interne rattrape la lisibilité sur un stream clair. */
 
             #tp9-dashboard {
-                background:
-                    linear-gradient(180deg,
-                        rgba(22,22,28,.88),
-                        rgba(10,10,13,.82));
-                backdrop-filter: blur(20px) saturate(140%);
-                -webkit-backdrop-filter: blur(20px) saturate(140%);
                 border-color: rgba(255,255,255,.12);
             }
 
@@ -27600,11 +27412,7 @@ dashboardButton.style.visibility = 'hidden';
             }
 
             .tp9-block {
-                margin-bottom: 10px;
-                padding: 10px 10px 8px;
                 border-radius: 11px;
-                background: rgba(255,255,255,.028);
-                border: 1px solid rgba(255,255,255,.055);
             }
 
             .tp9-block:last-child {
@@ -28293,15 +28101,8 @@ dashboardButton.style.visibility = 'hidden';
                 --tg-muted: #adadb8;
                 --tg-accent: #9147ff;
                 --tg-off: #3a3a40;
-                width: 340px;
-                height: min(520px, calc(100vh - 16px));
-                max-height: none;
                 box-sizing: border-box;
                 color: var(--tg-text);
-                background: var(--tg-bg);
-                border: 1px solid #34343a;
-                border-radius: 12px;
-                box-shadow: 0 10px 40px rgba(0,0,0,.65);
                 backdrop-filter: none;
                 -webkit-backdrop-filter: none;
                 font-family: Inter, Roobert, "Helvetica Neue", Arial, sans-serif;
@@ -28338,11 +28139,6 @@ dashboardButton.style.visibility = 'hidden';
             #tp9-dashboard .tp9-header {
                 position: relative;
                 flex: none;
-                height: 48px;
-                padding: 0 8px 0 12px;
-                gap: 8px;
-                background: none;
-                border-bottom: 1px solid var(--tg-line);
             }
             #tp9-dashboard .tp9-brand {
                 flex: 1;
@@ -28461,12 +28257,7 @@ dashboardButton.style.visibility = 'hidden';
 
             /* Écrans */
             #tp9-dashboard .tp9-content {
-                display: flex;
-                flex-direction: column;
                 height: calc(100% - 48px);
-                max-height: none;
-                padding: 0;
-                overflow: hidden;
             }
             #tp9-dashboard.tp9-script-off .tp9-content {
                 height: auto;
@@ -28780,10 +28571,7 @@ dashboardButton.style.visibility = 'hidden';
 
             /* Interrupteurs */
             #tp9-dashboard .tp9-toggle-row {
-                min-height: 36px;
                 margin: 0;
-                padding: 0 2px;
-                gap: 10px;
                 border: 0;
                 border-radius: 0;
                 background: none;
@@ -41052,10 +40840,6 @@ dashboardButton.style.visibility = 'hidden';
                 codecs = String(codecs || "");
                 return codecs.indexOf("hev") === 0 || codecs.indexOf("hvc") === 0;
             }
-            function __sp_isAvc(codecs){
-                codecs = String(codecs || "");
-                return codecs.indexOf("avc") === 0 || codecs.indexOf("av0") === 0;
-            }
             function __sp_area(resolution){
                 var parts = String(resolution || "").split("x");
                 return (Number(parts[0]) || 0) * (Number(parts[1]) || 0);
@@ -41288,25 +41072,6 @@ dashboardButton.style.visibility = 'hidden';
                         }
                     };
                     __sp_post({ type: "spGql", id: id, body: JSON.stringify(body) });
-                });
-            }
-            function __sp_token(channel, type){
-                return __sp_gql({
-                    operationName: "PlaybackAccessToken",
-                    variables: {
-                        isLive: true,
-                        login: channel,
-                        isVod: false,
-                        vodID: "",
-                        playerType: type,
-                        platform: type === "autoplay" ? "android" : "web"
-                    },
-                    extensions: {
-                        persistedQuery: {
-                            version: 1,
-                            sha256Hash: __sp_TOKEN_HASH
-                        }
-                    }
                 });
             }
             // Le rendu du secours le plus proche de celui qu'on regarde
@@ -41706,15 +41471,6 @@ dashboardButton.style.visibility = 'hidden';
                     out.push(ln);
                 }
                 return out.join(__sp_NL);
-            }
-            function __sp_typeLabel(type){
-                if (type === "autoplay") {
-                    return "lecteur autoplay sans pub";
-                }
-                if (type === "proxy") {
-                    return "proxy";
-                }
-                return type;
             }
             // Diagnostic : ce que Twitch annonce de la pub à l'avance
             // (durée, nombre de pubs de la coupure), pour savoir si on
@@ -46348,16 +46104,17 @@ dashboardButton.style.visibility = 'hidden';
 
     function liveVodGetSyncUserId() {
         if (liveVodCachedUserId) return liveVodCachedUserId;
-        try {
-            var raw = localStorage.getItem('twilight.user');
-            if (raw) {
-                var parsed = JSON.parse(raw);
-                if (parsed && parsed.id && liveVodIsNumericId(String(parsed.id))) {
-                    liveVodCachedUserId = String(parsed.id).trim();
-                    return liveVodCachedUserId;
-                }
-            }
-        } catch (e) {}
+        var parsed = typeof readTwitchStoredUser === 'function' ? readTwitchStoredUser() : null;
+        if (!parsed) {
+            try {
+                var raw = localStorage.getItem('twilight.user');
+                parsed = raw ? JSON.parse(raw) : null;
+            } catch (e) {}
+        }
+        if (parsed && parsed.id && liveVodIsNumericId(String(parsed.id))) {
+            liveVodCachedUserId = String(parsed.id).trim();
+            return liveVodCachedUserId;
+        }
         return null;
     }
 
@@ -53796,34 +53553,8 @@ dashboardButton.style.visibility = 'hidden';
     }
 
     function expVodInstallRaidSyncHook() {
-        if (expVodRaidHookInstalled || typeof window.history !== 'object' || !window.history) {
-            return;
-        }
+        // L'interception pushState/replaceState est unifiée dans hookHistoryForNavigation()
         expVodRaidHookInstalled = true;
-        try {
-            var origPushState = window.history.pushState;
-            if (typeof origPushState === 'function' && !origPushState.__tp9RaidHooked) {
-                var hookedPush = function (state, title, url) {
-                    if (expVodTryInterceptRaidUrl(url)) {
-                        return;
-                    }
-                    return origPushState.apply(this, arguments);
-                };
-                hookedPush.__tp9RaidHooked = true;
-                window.history.pushState = hookedPush;
-            }
-            var origReplaceState = window.history.replaceState;
-            if (typeof origReplaceState === 'function' && !origReplaceState.__tp9RaidHooked) {
-                var hookedReplace = function (state, title, url) {
-                    if (expVodTryInterceptRaidUrl(url)) {
-                        return;
-                    }
-                    return origReplaceState.apply(this, arguments);
-                };
-                hookedReplace.__tp9RaidHooked = true;
-                window.history.replaceState = hookedReplace;
-            }
-        } catch (eHist) {}
     }
 
     // ---- Masquage auto du HUD lecteur, Badge latence en bas du tchat & Rideau anti-direct ----
@@ -55430,7 +55161,15 @@ dashboardButton.style.visibility = 'hidden';
         var originalPushState = history.pushState;
         var originalReplaceState = history.replaceState;
 
-        history.pushState = function () {
+        history.pushState = function (state, title, url) {
+            if (
+                typeof expVodRaidHookInstalled !== 'undefined' &&
+                expVodRaidHookInstalled &&
+                typeof expVodTryInterceptRaidUrl === 'function' &&
+                expVodTryInterceptRaidUrl(url)
+            ) {
+                return;
+            }
             var result = originalPushState.apply(this, arguments);
 
             window.dispatchEvent(new Event('tp9-locationchange'));
@@ -55438,7 +55177,15 @@ dashboardButton.style.visibility = 'hidden';
             return result;
         };
 
-        history.replaceState = function () {
+        history.replaceState = function (state, title, url) {
+            if (
+                typeof expVodRaidHookInstalled !== 'undefined' &&
+                expVodRaidHookInstalled &&
+                typeof expVodTryInterceptRaidUrl === 'function' &&
+                expVodTryInterceptRaidUrl(url)
+            ) {
+                return;
+            }
             var result = originalReplaceState.apply(this, arguments);
 
             window.dispatchEvent(new Event('tp9-locationchange'));
@@ -55654,20 +55401,15 @@ dashboardButton.style.visibility = 'hidden';
                 }
             } catch (e) {}
             if (!bttvCachedCookieLogin || !bttvCachedCookieDisplayLower) {
-                try {
-                    var lsRaw = typeof localStorage !== 'undefined' && localStorage ? localStorage.getItem('twilight.user') : null;
-                    if (lsRaw) {
-                        var lsUser = JSON.parse(lsRaw);
-                        if (lsUser && typeof lsUser === 'object') {
-                            if (!bttvCachedCookieLogin && lsUser.login) {
-                                bttvCachedCookieLogin = String(lsUser.login).trim().toLowerCase();
-                            }
-                            if (!bttvCachedCookieDisplayLower && lsUser.displayName) {
-                                bttvCachedCookieDisplayLower = String(lsUser.displayName).trim().toLowerCase();
-                            }
-                        }
+                var lsUser = readTwitchStoredUser();
+                if (lsUser) {
+                    if (!bttvCachedCookieLogin && lsUser.login) {
+                        bttvCachedCookieLogin = String(lsUser.login).trim().toLowerCase();
                     }
-                } catch (eLs) {}
+                    if (!bttvCachedCookieDisplayLower && lsUser.displayName) {
+                        bttvCachedCookieDisplayLower = String(lsUser.displayName).trim().toLowerCase();
+                    }
+                }
             }
         }
         var login = bttvDetectedUserLogin || bttvCachedCookieLogin || '';
@@ -57491,25 +57233,6 @@ dashboardButton.style.visibility = 'hidden';
         return isOnlyEmotes;
     }
 
-    function rgbToHsl(r, g, b) {
-        r /= 255;
-        g /= 255;
-        b /= 255;
-        var max = Math.max(r, g, b), min = Math.min(r, g, b);
-        var h = 0, s = 0, l = (max + min) / 2;
-        if (max !== min) {
-            var d = max - min;
-            s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
-            switch (max) {
-                case r: h = (g - b) / d + (g < b ? 6 : 0); break;
-                case g: h = (b - r) / d + 2; break;
-                case b: h = (r - g) / d + 4; break;
-            }
-            h /= 6;
-        }
-        return [h * 360, s, l];
-    }
-
     function hslToRgbArray(h, s, l) {
         h = ((h % 360) + 360) % 360 / 360;
         var r, g, b;
@@ -57535,11 +57258,6 @@ dashboardButton.style.visibility = 'hidden';
             Math.round(Math.min(Math.max(0, g * 255), 255)),
             Math.round(Math.min(Math.max(0, b * 255), 255))
         ];
-    }
-
-    function hslToRgbString(h, s, l) {
-        var rgb = hslToRgbArray(h, s, l);
-        return 'rgb(' + rgb[0] + ', ' + rgb[1] + ', ' + rgb[2] + ')';
     }
 
     function parseCssColorToRgb(colorStr) {
@@ -63549,21 +63267,12 @@ dashboardButton.style.visibility = 'hidden';
         }
     }
 
-    function creditClaimedChannelPoints(sourceLabel, pointsAmount, claimId) {
-        creditChannelPointsGain(pointsAmount || 50, true, sourceLabel, claimId);
-    }
-
     function getTwitchAuthHeaderFallback() {
         if (spHeaders && spHeaders['Authorization']) return spHeaders['Authorization'];
-        try {
-            var twUser = localStorage.getItem('twilight.user');
-            if (twUser) {
-                var parsed = JSON.parse(twUser);
-                if (parsed && parsed.authToken) {
-                    return 'OAuth ' + parsed.authToken;
-                }
-            }
-        } catch (e) {}
+        var parsed = readTwitchStoredUser();
+        if (parsed && parsed.authToken) {
+            return 'OAuth ' + parsed.authToken;
+        }
         try {
             var m = document.cookie.match(/(?:^|;\s*)auth-token=([^;]+)/);
             if (m && m[1]) {
@@ -64946,13 +64655,6 @@ dashboardButton.style.visibility = 'hidden';
             out.push(card);
         }
         return out;
-    }
-
-    function getFollowedSectionRoot() {
-        var sideNav = document.querySelector('[data-a-target="side-nav-bar"], .side-nav, #side-nav');
-        if (!sideNav) return null;
-        var sec = sideNav.querySelector('.side-nav-section[aria-label*="Chaînes suivies" i], .side-nav-section[aria-label*="Followed" i]');
-        return sec || sideNav;
     }
 
     function findSidebarShowMoreOrLessButton(wantLess) {

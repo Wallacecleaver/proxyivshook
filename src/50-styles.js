@@ -58,9 +58,6 @@
                 outline: none;
                 box-shadow: none;
                 opacity: 1;
-                transition:
-                    background-color .12s ease,
-                    color .12s ease;
             }
 
             #tp9-player-button:hover {
@@ -74,7 +71,6 @@
             #tp9-player-button:active {
                 background-color:
                     rgba(0, 0, 0, .85);
-                transform: none;
             }
 
             #tp9-player-button:focus-visible {
@@ -98,25 +94,8 @@
             ===================================================== */
 
             #tp9-dashboard {
-                display: none;
                 z-index: 2147483647;
-                width: 340px;
-                max-height: 470px;
                 overflow: hidden;
-                color: #fff;
-                background:
-                    rgba(15,15,15,.97);
-                border:
-                    1px solid rgba(255,255,255,.15);
-                border-radius: 12px;
-                box-shadow:
-                    0 10px 40px rgba(0,0,0,.65);
-                font-family:
-                    Arial,
-                    sans-serif;
-                font-size: 13px;
-                backdrop-filter:
-                    blur(12px);
             }
 
             .tp9-header {
@@ -124,7 +103,6 @@
                 align-items: center;
                 justify-content: space-between;
                 padding: 12px 15px;
-                background: linear-gradient(180deg, rgba(145,71,255,.1), transparent);
                 border-bottom:
                     1px solid rgba(255,255,255,.1);
             }
@@ -312,8 +290,6 @@
                 display: flex;
                 align-items: center;
                 justify-content: space-between;
-                padding: 8px 10px 8px 12px;
-                margin-bottom: 6px;
                 border-radius: 9px;
                 border: 1px solid rgba(255,255,255,.06);
                 background:
@@ -333,13 +309,10 @@
                 bottom: 0;
                 left: 0;
                 width: 3px;
-                background: var(--accent);
                 opacity: .9;
             }
 
             .tp9-proxy:hover {
-                background:
-                    rgba(255,255,255,.08);
                 border-color:
                     color-mix(in srgb, var(--accent) 45%, transparent);
                 transform: translateX(1px);
@@ -360,26 +333,19 @@
                 align-items: center;
                 min-width: 0;
                 flex: 1;
-                gap: 9px;
             }
 
             .tp9-enabled {
                 flex: 0 0 auto;
-                width: 15px;
-                height: 15px;
                 accent-color: var(--accent);
                 cursor: pointer;
             }
 
             .tp9-proxy-avatar {
                 flex: 0 0 auto;
-                width: 28px;
-                height: 28px;
-                border-radius: 9px;
                 display: flex;
                 align-items: center;
                 justify-content: center;
-                font-size: 13px;
                 background:
                     color-mix(in srgb, var(--accent) 22%, transparent);
                 box-shadow:
@@ -415,12 +381,9 @@
             .tp9-status {
                 display: inline-flex;
                 align-items: center;
-                margin-top: 4px;
-                padding: 2px 7px;
                 border-radius: 999px;
                 color: #999;
                 background: rgba(255,255,255,.05);
-                font-size: 10.5px;
                 font-weight: 600;
                 white-space: nowrap;
             }
@@ -493,7 +456,6 @@
             .tp9-proxy-title-row {
                 display: flex;
                 align-items: center;
-                justify-content: space-between;
             }
 
             .tp9-proxy-count {
@@ -553,14 +515,7 @@
                 font-size: 12px;
             }
 
-            .tp9-add-proxy:hover {
-                background:
-                    rgba(255,255,255,.06);
-                color: white;
-                border-color:
-                    rgba(255,255,255,.28);
-            }
-
+            
             .tp9-divider {
                 height: 1px;
                 background:
@@ -588,11 +543,7 @@
                 transition: background-color .12s ease, border-color .12s ease;
             }
 
-            .tp9-toggle-row:hover {
-                background: rgba(255,255,255,.07);
-                border-color: rgba(255,255,255,.1);
-            }
-
+            
             .tp9-toggle-label {
                 display: flex;
                 align-items: center;
@@ -640,10 +591,7 @@
                 transition: transform .15s ease, background-color .15s ease;
             }
 
-            .tp9-switch input:checked + .tp9-switch-track {
-                background: rgba(145,71,255,.55);
-            }
-
+            
             .tp9-switch input:checked + .tp9-switch-track::before {
                 transform: translateX(14px);
                 background: #fff;
@@ -711,8 +659,6 @@
                 padding: 9px;
                 border: 1px solid rgba(255,255,255,.08);
                 border-radius: 8px;
-                background:
-                    rgba(255,255,255,.05);
                 color: #ddd;
                 font-size: 12.5px;
                 font-weight: 600;
@@ -723,15 +669,8 @@
                     transform .1s ease;
             }
 
-            .tp9-actions button:hover {
-                background:
-                    rgba(255,255,255,.1);
-            }
-
-            .tp9-actions button:active {
-                transform: scale(.97);
-            }
-
+            
+            
             .tp9-actions button:disabled {
                 opacity: .6;
                 cursor: not-allowed;
@@ -753,24 +692,15 @@
             }
 
             .tp9-test {
-                background: rgba(145,71,255,.18) !important;
-                border-color: rgba(145,71,255,.4) !important;
                 color: #bf94ff !important;
             }
 
-            .tp9-test:hover {
-                background: rgba(145,71,255,.28) !important;
-            }
-
+            
             .tp9-reset {
                 color: #ff8a8a !important;
             }
 
-            .tp9-reset:hover {
-                background: rgba(255,70,70,.14) !important;
-                border-color: rgba(255,70,70,.35) !important;
-            }
-
+            
             .tp9-actions-secondary {
                 margin-top: 7px;
             }
@@ -778,27 +708,14 @@
             .tp9-open-stats {
                 width: 100%;
                 margin-top: 12px;
-                padding: 10px;
-                border: 0;
                 border-radius: 8px;
-                background:
-                    linear-gradient(135deg, #9147ff, #772ce8);
-                color: white;
                 font-weight: 700;
                 font-size: 12.5px;
                 cursor: pointer;
-                box-shadow: 0 4px 14px rgba(145,71,255,.3);
-                transition: filter .12s ease, transform .1s ease;
             }
 
-            .tp9-open-stats:hover {
-                filter: brightness(1.1);
-            }
-
-            .tp9-open-stats:active {
-                transform: scale(.98);
-            }
-
+            
+            
             /* =====================================================
                FORMULAIRE AJOUT
             ===================================================== */
@@ -917,10 +834,7 @@
                     transform .1s ease;
             }
 
-            .tp9-add-form-actions button:active {
-                transform: scale(.97);
-            }
-
+            
             .tp9-cancel-add {
                 border: 1px solid rgba(255,255,255,.1);
                 background: rgba(255,255,255,.05);
@@ -1100,11 +1014,7 @@
                 transform: var(--tp9-press-pop);
             }
 
-            .tp9-actions button:hover {
-                transform: var(--tp9-lift);
-                box-shadow: 0 3px 10px rgba(0,0,0,.28);
-            }
-
+            
             /* Écrit APRÈS le :hover : sans ça le survol, qui
                s'applique aussi pendant le clic, gagnerait la
                cascade et l'enfoncement ne se verrait jamais. */
@@ -1134,17 +1044,8 @@
                 transform: var(--tp9-slide);
             }
 
-            .tp9-open-stats:hover {
-                filter: brightness(1.08);
-                transform: var(--tp9-lift);
-                box-shadow: 0 6px 18px rgba(145,71,255,.45);
-            }
-
-            .tp9-open-stats:active {
-                transform: var(--tp9-press);
-                box-shadow: 0 2px 8px rgba(145,71,255,.3);
-            }
-
+            
+            
             .tp9-confirm-add:hover {
                 transform: var(--tp9-lift);
                 box-shadow: 0 6px 18px rgba(145,71,255,.4);
@@ -1414,28 +1315,14 @@
                 gap: 7px;
                 margin: 0 0 12px;
                 padding: 11px;
-                background:
-                    linear-gradient(120deg, #a970ff, #772ce8 55%, #5b21b6);
 
                 /* Le dégradé est deux fois plus large que le bouton :
                    au survol on le fait GLISSER au lieu d'éclaircir
                    la couleur, ce qui se voit nettement plus. */
 
-                background-size: 200% 100%;
-                background-position: 0 0;
-                transition:
-                    background-position .35s ease,
-                    box-shadow .15s ease,
-                    transform .12s ease;
             }
 
-            .tp9-open-stats:hover {
-                filter: none;
-                background-position: 100% 0;
-                transform: var(--tp9-lift);
-                box-shadow: 0 8px 22px rgba(145,71,255,.5);
-            }
-
+            
             /* =====================================================
                BOUTONS D'ACTION
             ===================================================== */
@@ -1755,12 +1642,6 @@
                interne rattrape la lisibilité sur un stream clair. */
 
             #tp9-dashboard {
-                background:
-                    linear-gradient(180deg,
-                        rgba(22,22,28,.88),
-                        rgba(10,10,13,.82));
-                backdrop-filter: blur(20px) saturate(140%);
-                -webkit-backdrop-filter: blur(20px) saturate(140%);
                 border-color: rgba(255,255,255,.12);
             }
 
@@ -1805,11 +1686,7 @@
             }
 
             .tp9-block {
-                margin-bottom: 10px;
-                padding: 10px 10px 8px;
                 border-radius: 11px;
-                background: rgba(255,255,255,.028);
-                border: 1px solid rgba(255,255,255,.055);
             }
 
             .tp9-block:last-child {
@@ -2498,15 +2375,8 @@
                 --tg-muted: #adadb8;
                 --tg-accent: #9147ff;
                 --tg-off: #3a3a40;
-                width: 340px;
-                height: min(520px, calc(100vh - 16px));
-                max-height: none;
                 box-sizing: border-box;
                 color: var(--tg-text);
-                background: var(--tg-bg);
-                border: 1px solid #34343a;
-                border-radius: 12px;
-                box-shadow: 0 10px 40px rgba(0,0,0,.65);
                 backdrop-filter: none;
                 -webkit-backdrop-filter: none;
                 font-family: Inter, Roobert, "Helvetica Neue", Arial, sans-serif;
@@ -2543,11 +2413,6 @@
             #tp9-dashboard .tp9-header {
                 position: relative;
                 flex: none;
-                height: 48px;
-                padding: 0 8px 0 12px;
-                gap: 8px;
-                background: none;
-                border-bottom: 1px solid var(--tg-line);
             }
             #tp9-dashboard .tp9-brand {
                 flex: 1;
@@ -2666,12 +2531,7 @@
 
             /* Écrans */
             #tp9-dashboard .tp9-content {
-                display: flex;
-                flex-direction: column;
                 height: calc(100% - 48px);
-                max-height: none;
-                padding: 0;
-                overflow: hidden;
             }
             #tp9-dashboard.tp9-script-off .tp9-content {
                 height: auto;
@@ -2985,10 +2845,7 @@
 
             /* Interrupteurs */
             #tp9-dashboard .tp9-toggle-row {
-                min-height: 36px;
                 margin: 0;
-                padding: 0 2px;
-                gap: 10px;
                 border: 0;
                 border-radius: 0;
                 background: none;

@@ -151,20 +151,15 @@
                 }
             } catch (e) {}
             if (!bttvCachedCookieLogin || !bttvCachedCookieDisplayLower) {
-                try {
-                    var lsRaw = typeof localStorage !== 'undefined' && localStorage ? localStorage.getItem('twilight.user') : null;
-                    if (lsRaw) {
-                        var lsUser = JSON.parse(lsRaw);
-                        if (lsUser && typeof lsUser === 'object') {
-                            if (!bttvCachedCookieLogin && lsUser.login) {
-                                bttvCachedCookieLogin = String(lsUser.login).trim().toLowerCase();
-                            }
-                            if (!bttvCachedCookieDisplayLower && lsUser.displayName) {
-                                bttvCachedCookieDisplayLower = String(lsUser.displayName).trim().toLowerCase();
-                            }
-                        }
+                var lsUser = readTwitchStoredUser();
+                if (lsUser) {
+                    if (!bttvCachedCookieLogin && lsUser.login) {
+                        bttvCachedCookieLogin = String(lsUser.login).trim().toLowerCase();
                     }
-                } catch (eLs) {}
+                    if (!bttvCachedCookieDisplayLower && lsUser.displayName) {
+                        bttvCachedCookieDisplayLower = String(lsUser.displayName).trim().toLowerCase();
+                    }
+                }
             }
         }
         var login = bttvDetectedUserLogin || bttvCachedCookieLogin || '';
@@ -1988,25 +1983,6 @@
         return isOnlyEmotes;
     }
 
-    function rgbToHsl(r, g, b) {
-        r /= 255;
-        g /= 255;
-        b /= 255;
-        var max = Math.max(r, g, b), min = Math.min(r, g, b);
-        var h = 0, s = 0, l = (max + min) / 2;
-        if (max !== min) {
-            var d = max - min;
-            s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
-            switch (max) {
-                case r: h = (g - b) / d + (g < b ? 6 : 0); break;
-                case g: h = (b - r) / d + 2; break;
-                case b: h = (r - g) / d + 4; break;
-            }
-            h /= 6;
-        }
-        return [h * 360, s, l];
-    }
-
     function hslToRgbArray(h, s, l) {
         h = ((h % 360) + 360) % 360 / 360;
         var r, g, b;
@@ -2032,11 +2008,6 @@
             Math.round(Math.min(Math.max(0, g * 255), 255)),
             Math.round(Math.min(Math.max(0, b * 255), 255))
         ];
-    }
-
-    function hslToRgbString(h, s, l) {
-        var rgb = hslToRgbArray(h, s, l);
-        return 'rgb(' + rgb[0] + ', ' + rgb[1] + ', ' + rgb[2] + ')';
     }
 
     function parseCssColorToRgb(colorStr) {
@@ -8046,21 +8017,12 @@
         }
     }
 
-    function creditClaimedChannelPoints(sourceLabel, pointsAmount, claimId) {
-        creditChannelPointsGain(pointsAmount || 50, true, sourceLabel, claimId);
-    }
-
     function getTwitchAuthHeaderFallback() {
         if (spHeaders && spHeaders['Authorization']) return spHeaders['Authorization'];
-        try {
-            var twUser = localStorage.getItem('twilight.user');
-            if (twUser) {
-                var parsed = JSON.parse(twUser);
-                if (parsed && parsed.authToken) {
-                    return 'OAuth ' + parsed.authToken;
-                }
-            }
-        } catch (e) {}
+        var parsed = readTwitchStoredUser();
+        if (parsed && parsed.authToken) {
+            return 'OAuth ' + parsed.authToken;
+        }
         try {
             var m = document.cookie.match(/(?:^|;\s*)auth-token=([^;]+)/);
             if (m && m[1]) {
@@ -9443,13 +9405,6 @@
             out.push(card);
         }
         return out;
-    }
-
-    function getFollowedSectionRoot() {
-        var sideNav = document.querySelector('[data-a-target="side-nav-bar"], .side-nav, #side-nav');
-        if (!sideNav) return null;
-        var sec = sideNav.querySelector('.side-nav-section[aria-label*="Chaînes suivies" i], .side-nav-section[aria-label*="Followed" i]');
-        return sec || sideNav;
     }
 
     function findSidebarShowMoreOrLessButton(wantLess) {

@@ -657,16 +657,17 @@
 
     function liveVodGetSyncUserId() {
         if (liveVodCachedUserId) return liveVodCachedUserId;
-        try {
-            var raw = localStorage.getItem('twilight.user');
-            if (raw) {
-                var parsed = JSON.parse(raw);
-                if (parsed && parsed.id && liveVodIsNumericId(String(parsed.id))) {
-                    liveVodCachedUserId = String(parsed.id).trim();
-                    return liveVodCachedUserId;
-                }
-            }
-        } catch (e) {}
+        var parsed = typeof readTwitchStoredUser === 'function' ? readTwitchStoredUser() : null;
+        if (!parsed) {
+            try {
+                var raw = localStorage.getItem('twilight.user');
+                parsed = raw ? JSON.parse(raw) : null;
+            } catch (e) {}
+        }
+        if (parsed && parsed.id && liveVodIsNumericId(String(parsed.id))) {
+            liveVodCachedUserId = String(parsed.id).trim();
+            return liveVodCachedUserId;
+        }
         return null;
     }
 
@@ -8105,34 +8106,8 @@
     }
 
     function expVodInstallRaidSyncHook() {
-        if (expVodRaidHookInstalled || typeof window.history !== 'object' || !window.history) {
-            return;
-        }
+        // L'interception pushState/replaceState est unifiée dans hookHistoryForNavigation()
         expVodRaidHookInstalled = true;
-        try {
-            var origPushState = window.history.pushState;
-            if (typeof origPushState === 'function' && !origPushState.__tp9RaidHooked) {
-                var hookedPush = function (state, title, url) {
-                    if (expVodTryInterceptRaidUrl(url)) {
-                        return;
-                    }
-                    return origPushState.apply(this, arguments);
-                };
-                hookedPush.__tp9RaidHooked = true;
-                window.history.pushState = hookedPush;
-            }
-            var origReplaceState = window.history.replaceState;
-            if (typeof origReplaceState === 'function' && !origReplaceState.__tp9RaidHooked) {
-                var hookedReplace = function (state, title, url) {
-                    if (expVodTryInterceptRaidUrl(url)) {
-                        return;
-                    }
-                    return origReplaceState.apply(this, arguments);
-                };
-                hookedReplace.__tp9RaidHooked = true;
-                window.history.replaceState = hookedReplace;
-            }
-        } catch (eHist) {}
     }
 
     // ---- Masquage auto du HUD lecteur, Badge latence en bas du tchat & Rideau anti-direct ----
