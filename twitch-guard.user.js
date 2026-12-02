@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitch Guard
 // @namespace    twitch-guard
-// @version      1.15.4
+// @version      1.16.0
 // @author       razeNFR
 // @description  Twitch Guard : bloque les pubs Twitch (Adblock Swap+/Swap/VOD & Proxys), débloque les VOD sub-only, récupère l'audio DMCA, retour arrière live (DVR), émotes BTTV/7TV/FFZ et dashboard de statistiques
 // @match        https://www.twitch.tv/*
@@ -14,6 +14,12 @@
 // ==/UserScript==
 
 // ==Changelog==
+// 1.16.0
+// - Retour d'« Adblock (Swap) » comme mode par défaut et déblocage instantané du 1440p / 4K HEVC lors du passage de Swap+ vers Swap normal sans recharger la page (purge automatique du cache master H.264 dans le Worker dès le changement de mode) || Restored "Adblock (Swap)" as the default mode and fixed instant 1440p / 4K HEVC unlock when switching from Swap+ to Classic Swap without reloading the page (automatically purges the Swap+ H.264 cached master inside the Worker on mode switch)
+// - Architecture modulaire & nettoyage complet (zéro régression) : découpage du dépôt en 11 modules src/ compilés par build.js, suppression de 15 fonctions mortes, déduplication stricte des règles CSS masquées, unification du hook history.pushState/replaceState et du lecteur twilight.user || Modular architecture & full code cleanup (zero regression): split repository into 11 src/ modules built via build.js, removed 15 dead functions, deduplicated strictly shadowed CSS rules, and unified history.pushState/replaceState and twilight.user readers
+// - Optimisations CPU / RAM en live et en arrière-plan : fusion des deux MutationObserver plein-document en un seul observateur global filtré hors tchat, et mise en veille automatique des timers purement visuels lorsque l'onglet est masqué (tout en gardant actifs les stats, la qualité arrière-plan et les bloqueurs de pub) || Live & background CPU/RAM optimizations: merged the two full-document MutationObservers into a single chat-filtered global observer and paused purely visual UI timers while the tab is hidden (while keeping stats, background quality, and adblockers fully active)
+// 1.15.5
+// - Nouvelle option « Exclure les lives de « Reprendre la lecture » » (Lecteur & Son, désactivée par défaut, inspirée de TvVodHistorySync dans XtraPlus) : bloque en amont le suivi UpdateUserViewedVideo pendant un live, filtre immédiatement les archives de lives en cours ou regardés dans « Reprendre la lecture » et remet leur position à 0 côté serveur Twitch à la sortie du stream (nettoyant aussi XtraPlus et l'app mobile), sans jamais toucher aux vraies VOD ouvertes manuellement sur /videos/ || New "Exclude lives from 'Continue Watching'" option (Player & Audio, off by default, inspired by TvVodHistorySync in XtraPlus): blocks UpdateUserViewedVideo tracking while watching live streams, immediately filters ongoing or watched live archives from Continue Watching, and resets their position to 0 on Twitch's servers when leaving a live (keeping web, XtraPlus, and mobile clean) without ever affecting real VODs opened manually on /videos/
 // 1.15.4
 // - Correctif des rollbacks (-2s / -4s / -6s) en boucle pendant les pubs avec Swap+ : impose une monotonie PDT stricte lors des jointures ombre → ombre (y compris en cas d'ancrage URI sur un segment plus ancien), relève le seuil de ré-ancrage d'horloge de 4 s à 15 s, conserve l'historique PDT entre deux ombres et ajoute un garde-fou anti-boucle (cooldown 25 s par source HD coupée + stabilisation automatique si 3 ombres HD tombent coup sur coup en midroll) || Fixed repeated -2s/-4s/-6s rollbacks during ad breaks in Swap+: enforces strict PDT monotonicity on shadow-to-shadow splices (even when URI-anchoring on an older segment), raises the clock-reset re-anchor threshold from 4s to 15s, preserves PDT history across shadow switches, and adds an anti-thrashing guard (25s per-source HD cooldown + automatic stabilization if 3 HD shadows get midroll-hit in a row)
 // 1.15.3
@@ -141,7 +147,7 @@
         Math.random().toString(36).substring(2, 9);
 
     // Doit être tenu à jour avec le @version de l'en-tête du script.
-    var CURRENT_VERSION = '1.15.4';
+    var CURRENT_VERSION = '1.16.0';
 
     // Même URL que @updateURL : contient toujours la dernière version
     // publiée. On la relit nous-même (plutôt que de compter sur le
@@ -153,6 +159,18 @@
 
     var DEFAULT_TIMEOUT = 2000;
     var DEFAULT_CACHE_DELAY = 60;
+
+    function readTwitchStoredUser() {
+        try {
+            if (typeof localStorage === 'undefined' || !localStorage) return null;
+            var raw = localStorage.getItem('twilight.user');
+            if (!raw) return null;
+            var parsed = JSON.parse(raw);
+            return parsed && typeof parsed === 'object' ? parsed : null;
+        } catch (e) {
+            return null;
+        }
+    }
 
     var DEFAULT_PROXIES = [
         {
@@ -684,6 +702,9 @@
         'Récupérer l\'audio coupé des VOD (DMCA)': 'Recover muted VOD audio (DMCA)',
         'Restaure les musiques coupées dans les VOD quand les segments originaux sont encore en cache, avec repères vert/rouge sur la barre.': 'Restores DMCA-muted music in VODs when unmuted segments are still cached, with green/red seekbar markers.',
         'Restaure le son DMCA + repères vert/rouge sur la barre': 'Restores DMCA audio + green/red seekbar markers',
+        'Exclure les lives de « Reprendre la lecture »': 'Exclude lives from "Continue Watching"',
+        'Empêche les lives regardés d\'apparaître en VOD dans « Reprendre la lecture » (bloque le suivi pendant le live et nettoie l\'historique Twitch sans toucher aux vraies VOD ouvertes sur /videos/).': 'Prevents watched live streams from showing up as VODs in "Continue Watching" (blocks live tracking and clears them on Twitch without touching real VODs opened on /videos/).',
+        'Évite que les lives polluent « Reprendre la lecture » (PC, XtraPlus, mobile)': 'Keeps watched live streams out of "Continue Watching" (web, XtraPlus, mobile)',
         'Lecture Automatique': 'Autoplay',
         'Stopper l\'autoplay de l\'accueil': 'Stop homepage autoplay',
         'Coupe le carrousel vidéo de la page d\'accueil et les bandes-annonces.': 'Stops the homepage video carousel and channel trailers.',
@@ -1024,6 +1045,7 @@
         cameraPip: '<path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/>',
         vodUnlock: '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/>',
         vodAudio: '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',
+        vodHistoryOff: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/><line x1="2" y1="2" x2="22" y2="22"/>',
         pauseCircle: '<circle cx="12" cy="12" r="9"/><line x1="10" y1="9" x2="10" y2="15"/><line x1="14" y1="9" x2="14" y2="15"/>',
         autoplayOffline: '<rect x="2" y="4" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="18" x2="12" y2="21"/><line x1="10" y1="8.5" x2="10" y2="13.5"/><line x1="14" y1="8.5" x2="14" y2="13.5"/>',
         autoplayVod: '<rect x="2" y="4" width="20" height="16" rx="2"/><line x1="6" y1="4" x2="6" y2="20"/><line x1="18" y1="4" x2="18" y2="20"/><line x1="10.5" y1="9" x2="10.5" y2="15"/><line x1="13.5" y1="9" x2="13.5" y2="15"/>',
@@ -1424,7 +1446,7 @@
             hideTwitchTurbo: false,
             proxiesEnabled: false,
             proxyAdsOnly: false,
-            swapPlus: true,
+            swapPlus: false,
             experimentalVodAdblock: false,
             showVodChatSyncBadge: false,
             scriptOff: false,
@@ -1440,6 +1462,7 @@
             playerTools: true,
             vodSubOnlyBypass: true,
             vodAudioRecovery: true,
+            noLiveVodResume: false,
             noHomeAutoplay: false,
             noOfflineAutoplay: false,
             noVodAutoplay: false,
@@ -1654,7 +1677,7 @@
             'hideTwitchPromo', 'hideChatCarousel', 'proxiesEnabled', 'proxyAdsOnly', 'swapPlus', 'experimentalVodAdblock', 'showVodChatSyncBadge', 'scriptOff',
             'dvrAutoNoVod', 'audioNormalize', 'detailedLogs', 'tooltips',
             'perStreamerVolume', 'wheelVolumeLock', 'audioBoost',
-            'playerTools', 'vodSubOnlyBypass', 'vodAudioRecovery', 'noHomeAutoplay', 'noOfflineAutoplay', 'noVodAutoplay', 'bttvEmotes', 'stvEmotes',
+            'playerTools', 'vodSubOnlyBypass', 'vodAudioRecovery', 'noLiveVodResume', 'noHomeAutoplay', 'noOfflineAutoplay', 'noVodAutoplay', 'bttvEmotes', 'stvEmotes',
             'gifEmotes', 'zeroWidthEmotes', 'emoteMenu', 'tabComplete',
             'colonAutocomplete', 'emoteHover', 'bigEmotes', 'splitChat',
             'chatOnLeft', 'reverseChat', 'anonChat', 'roleHighlights',
@@ -2030,6 +2053,7 @@
                 playerTools: pageConfig.playerTools !== false,
                 vodSubOnlyBypass: pageConfig.vodSubOnlyBypass !== false,
                 vodAudioRecovery: pageConfig.vodAudioRecovery !== false,
+                noLiveVodResume: !!pageConfig.noLiveVodResume,
                 noHomeAutoplay: !!pageConfig.noHomeAutoplay,
                 noOfflineAutoplay: !!pageConfig.noOfflineAutoplay,
                 noVodAutoplay: !!pageConfig.noVodAutoplay,
@@ -7769,6 +7793,19 @@
                                         <span class="tp9-switch-track"></span>
                                     </span>
                                 </label>
+                                <label class="tp9-toggle-row"
+                                    data-tp9-tip="Exclure les lives de « Reprendre la lecture »"
+                                    data-tp9-tip-sub="Empêche les lives regardés d'apparaître en VOD dans « Reprendre la lecture » (bloque le suivi pendant le live et nettoie l'historique Twitch sans toucher aux vraies VOD ouvertes sur /videos/).">
+                                    <span class="tp9-toggle-label">
+                                        ${tp9OptIcon(TP9_ICON_PATHS.vodHistoryOff)}
+                                        <span>Exclure les lives de « Reprendre la lecture »</span>
+                                        <span class="tp9-toggle-sub">Évite que les lives polluent « Reprendre la lecture » (PC, XtraPlus, mobile)</span>
+                                    </span>
+                                    <span class="tp9-switch">
+                                        <input type="checkbox" class="tp9-no-live-vod-resume">
+                                        <span class="tp9-switch-track"></span>
+                                    </span>
+                                </label>
                             </div>
 
                             <div class="tp9-bento-card">
@@ -8811,6 +8848,7 @@
             ['.tp9-player-tools', 'playerTools'],
             ['.tp9-vod-sub-bypass', 'vodSubOnlyBypass'],
             ['.tp9-vod-audio-recovery', 'vodAudioRecovery'],
+            ['.tp9-no-live-vod-resume', 'noLiveVodResume'],
             ['.tp9-no-home-autoplay', 'noHomeAutoplay'],
             ['.tp9-no-offline-autoplay', 'noOfflineAutoplay'],
             ['.tp9-no-vod-autoplay', 'noVodAutoplay'],
@@ -8889,6 +8927,9 @@
                     if (typeof renderNativeVodAudioMarkers === 'function') {
                         renderNativeVodAudioMarkers();
                     }
+                }
+                if (pair[1] === 'noLiveVodResume' && typeof liveVodHandleOptionToggle === 'function') {
+                    liveVodHandleOptionToggle(event.target.checked);
                 }
                 if (typeof syncBttvFeatures === 'function') {
                     syncBttvFeatures();
@@ -10387,6 +10428,7 @@
             ['.tp9-player-tools', pageConfig.playerTools !== false],
             ['.tp9-vod-sub-bypass', pageConfig.vodSubOnlyBypass !== false],
             ['.tp9-vod-audio-recovery', pageConfig.vodAudioRecovery !== false],
+            ['.tp9-no-live-vod-resume', !!pageConfig.noLiveVodResume],
             ['.tp9-no-home-autoplay', !!pageConfig.noHomeAutoplay],
             ['.tp9-no-offline-autoplay', !!pageConfig.noOfflineAutoplay],
             ['.tp9-no-vod-autoplay', !!pageConfig.noVodAutoplay],
@@ -13237,6 +13279,10 @@ function showAddProxyForm() {
 
                 dvrDiagStreamChange(channel, previousVod, dvrVodCache[channel]);
 
+                if (typeof liveVodNoteDvrCache === 'function') {
+                    liveVodNoteDvrCache(channel, dvrVodCache[channel]);
+                }
+
                 if (stream && stream.id) {
                     streamEndNewStream(channel, String(stream.id));
                 } else if (!stream && previousVod && previousVod.streamId) {
@@ -14894,12 +14940,6 @@ function showAddProxyForm() {
         dvrRefreshControls();
 
         return true;
-    }
-
-    // La vidéo qu'on entend : celle de Twitch en direct, la
-    // nôtre dans le passé.
-    function dvrActiveVideo() {
-        return dvrIsLive() ? dvrLiveVideo : dvrVideo;
     }
 
     var spAutoplayOverlay = null;
@@ -16869,7 +16909,7 @@ function showAddProxyForm() {
     var twitchUIScanLast = 0;
 
     function scheduleTwitchUIScan(records) {
-        if (scriptIsOff() || twitchUIScanPending) {
+        if (scriptIsOff() || twitchUIScanPending || (typeof document !== 'undefined' && document.hidden)) {
             return;
         }
         if (mutationsOnlyInChat(records)) {
@@ -16937,10 +16977,8 @@ function showAddProxyForm() {
     }
 
     function startTwitchUIHider() {
-        new MutationObserver(scheduleTwitchUIScan).observe(
-            document.documentElement,
-            { childList: true, subtree: true }
-        );
+        // L'observation DOM globale est unifiée dans le MutationObserver unique
+        // d'initUI() (document.body) pour éviter deux observateurs subtree concurrents.
         scheduleTwitchUIScan();
     }
 
@@ -19064,20 +19102,6 @@ function showAddProxyForm() {
     // modèle de dvrTwitchBarCache.
     var dvrPlayerCache = { at: 0, value: null };
 
-    function dvrCachedPlayer() {
-        var now = Date.now();
-
-        if (now - dvrPlayerCache.at < 500) {
-            return dvrPlayerCache.value;
-        }
-
-        dvrPlayerCache.at = now;
-
-        dvrPlayerCache.value = findPlayer();
-
-        return dvrPlayerCache.value;
-    }
-
     // ------------------------------------------------------------
     // Choix et chargement de la source
     // ------------------------------------------------------------
@@ -20611,10 +20635,6 @@ function showAddProxyForm() {
     // recevrait donc aucun survol. On compare la position du
     // curseur au cadre de l'habillage, qui épouse déjà le lecteur.
 
-    function dvrBarElement() {
-        return dvrNativeBar;
-    }
-
     function dvrShowBar() {
         // Twitch owns visibility of the entire controls container.
     }
@@ -21447,10 +21467,6 @@ function showAddProxyForm() {
         );
     }
 
-    function dvrNoteTwitchQualityState() {
-        dvrTwitchQualityWasOpen = dvrTwitchQualityOpen();
-    }
-
     function dvrOpenTwitchQuality() {
         var wasOpen = dvrTwitchQualityWasOpen;
 
@@ -21509,20 +21525,6 @@ function showAddProxyForm() {
             },
             140
         );
-    }
-
-    function dvrClickTwitchControl(name, label) {
-        var button = dvrTwitchControl(name);
-
-        if (!button) {
-            dvrSetStatus('Twitch ne propose pas « ' + label + ' » ici.', true);
-
-            return;
-        }
-
-        try {
-            button.click();
-        } catch (e) {}
     }
 
     function dvrBindVideoEvents(video) {
@@ -23011,17 +23013,6 @@ function showAddProxyForm() {
         showTooltipFor(wrap);
     }
 
-    function dvrTimelineTitle() {
-        return (
-            tt('Position dans le passé', 'Position in the past') +
-            (
-                dvrHoverOffset === null
-                    ? ''
-                    : ' : ' + dvrFormatHover(dvrHoverOffset)
-            )
-        );
-    }
-
     // ------------------------------------------------------------
     // Miniatures au survol de la timeline DVR (façon TvSeekPreview XtraPlus)
     // ------------------------------------------------------------
@@ -23538,27 +23529,6 @@ function showAddProxyForm() {
     // Pourquoi la barre ne répond pas. « Rien à rejouer » tout court
     // laisserait croire à une panne, alors qu'il n'y a le plus
     // souvent qu'à attendre quelques secondes.
-    function dvrTimelineIdleTip() {
-        var channel = dvrChannelInUse;
-
-        if (dvrVodPendingFor(channel)) {
-            return tt('Recherche d\'un enregistrement en cours…', 'Looking for a recording…');
-        }
-
-        if (isDvrChannelArmed(channel) && !dvrMemoryBlocked(channel)) {
-            return (
-                tt('La mémoire enregistre : ', 'Memory recording: ') +
-                Math.round(dvrBufferRawDepthFor(channel)) +
-                tt(' s sur les ', ' s of the ') + DVR_MIN_BUFFER_SECONDS +
-                tt(' s qu\'il faut pour pouvoir reculer d\'un cran.', ' s needed to go back one step.')
-            );
-        }
-
-        return (
-            tt('Aucun VOD exploitable sur cette chaîne, et la mémoire n\'est pas armée : arme-la dans les réglages (roue dentée).', 'No usable VOD on this channel and memory is off: turn it on in the player settings.')
-        );
-    }
-
     function dvrStartTicker() {
         dvrStopTicker();
 
@@ -24435,13 +24405,6 @@ function showAddProxyForm() {
     var vodAimedVideo = null;
     var lastKnownVodRouteId = null;
 
-    function vodMenusOpen() {
-        return !!(
-            (vodSettingsFloat && vodSettingsFloat.classList.contains('tp9dvr-menu-on')) ||
-            (vodSpeedFloat && vodSpeedFloat.classList.contains('tp9dvr-menu-on'))
-        );
-    }
-
     function vodCloseMenus() {
         if (vodSettingsFloat) vodSettingsFloat.classList.remove('tp9dvr-menu-on');
         if (vodSpeedFloat) vodSpeedFloat.classList.remove('tp9dvr-menu-on');
@@ -24873,6 +24836,9 @@ function showAddProxyForm() {
         if (!vodId) {
             closeVodPlayerControls();
             return;
+        }
+        if (typeof liveVodMarkExplicitOpened === 'function') {
+            liveVodMarkExplicitOpened(vodId);
         }
         syncVodChannelVolumeIfNeeded();
         if (typeof audioNormRefresh === 'function') {
@@ -25820,9 +25786,6 @@ dashboardButton.style.visibility = 'hidden';
                 outline: none;
                 box-shadow: none;
                 opacity: 1;
-                transition:
-                    background-color .12s ease,
-                    color .12s ease;
             }
 
             #tp9-player-button:hover {
@@ -25836,7 +25799,6 @@ dashboardButton.style.visibility = 'hidden';
             #tp9-player-button:active {
                 background-color:
                     rgba(0, 0, 0, .85);
-                transform: none;
             }
 
             #tp9-player-button:focus-visible {
@@ -25860,25 +25822,8 @@ dashboardButton.style.visibility = 'hidden';
             ===================================================== */
 
             #tp9-dashboard {
-                display: none;
                 z-index: 2147483647;
-                width: 340px;
-                max-height: 470px;
                 overflow: hidden;
-                color: #fff;
-                background:
-                    rgba(15,15,15,.97);
-                border:
-                    1px solid rgba(255,255,255,.15);
-                border-radius: 12px;
-                box-shadow:
-                    0 10px 40px rgba(0,0,0,.65);
-                font-family:
-                    Arial,
-                    sans-serif;
-                font-size: 13px;
-                backdrop-filter:
-                    blur(12px);
             }
 
             .tp9-header {
@@ -25886,7 +25831,6 @@ dashboardButton.style.visibility = 'hidden';
                 align-items: center;
                 justify-content: space-between;
                 padding: 12px 15px;
-                background: linear-gradient(180deg, rgba(145,71,255,.1), transparent);
                 border-bottom:
                     1px solid rgba(255,255,255,.1);
             }
@@ -26074,8 +26018,6 @@ dashboardButton.style.visibility = 'hidden';
                 display: flex;
                 align-items: center;
                 justify-content: space-between;
-                padding: 8px 10px 8px 12px;
-                margin-bottom: 6px;
                 border-radius: 9px;
                 border: 1px solid rgba(255,255,255,.06);
                 background:
@@ -26095,13 +26037,10 @@ dashboardButton.style.visibility = 'hidden';
                 bottom: 0;
                 left: 0;
                 width: 3px;
-                background: var(--accent);
                 opacity: .9;
             }
 
             .tp9-proxy:hover {
-                background:
-                    rgba(255,255,255,.08);
                 border-color:
                     color-mix(in srgb, var(--accent) 45%, transparent);
                 transform: translateX(1px);
@@ -26122,26 +26061,19 @@ dashboardButton.style.visibility = 'hidden';
                 align-items: center;
                 min-width: 0;
                 flex: 1;
-                gap: 9px;
             }
 
             .tp9-enabled {
                 flex: 0 0 auto;
-                width: 15px;
-                height: 15px;
                 accent-color: var(--accent);
                 cursor: pointer;
             }
 
             .tp9-proxy-avatar {
                 flex: 0 0 auto;
-                width: 28px;
-                height: 28px;
-                border-radius: 9px;
                 display: flex;
                 align-items: center;
                 justify-content: center;
-                font-size: 13px;
                 background:
                     color-mix(in srgb, var(--accent) 22%, transparent);
                 box-shadow:
@@ -26177,12 +26109,9 @@ dashboardButton.style.visibility = 'hidden';
             .tp9-status {
                 display: inline-flex;
                 align-items: center;
-                margin-top: 4px;
-                padding: 2px 7px;
                 border-radius: 999px;
                 color: #999;
                 background: rgba(255,255,255,.05);
-                font-size: 10.5px;
                 font-weight: 600;
                 white-space: nowrap;
             }
@@ -26255,7 +26184,6 @@ dashboardButton.style.visibility = 'hidden';
             .tp9-proxy-title-row {
                 display: flex;
                 align-items: center;
-                justify-content: space-between;
             }
 
             .tp9-proxy-count {
@@ -26315,14 +26243,7 @@ dashboardButton.style.visibility = 'hidden';
                 font-size: 12px;
             }
 
-            .tp9-add-proxy:hover {
-                background:
-                    rgba(255,255,255,.06);
-                color: white;
-                border-color:
-                    rgba(255,255,255,.28);
-            }
-
+            
             .tp9-divider {
                 height: 1px;
                 background:
@@ -26350,11 +26271,7 @@ dashboardButton.style.visibility = 'hidden';
                 transition: background-color .12s ease, border-color .12s ease;
             }
 
-            .tp9-toggle-row:hover {
-                background: rgba(255,255,255,.07);
-                border-color: rgba(255,255,255,.1);
-            }
-
+            
             .tp9-toggle-label {
                 display: flex;
                 align-items: center;
@@ -26402,10 +26319,7 @@ dashboardButton.style.visibility = 'hidden';
                 transition: transform .15s ease, background-color .15s ease;
             }
 
-            .tp9-switch input:checked + .tp9-switch-track {
-                background: rgba(145,71,255,.55);
-            }
-
+            
             .tp9-switch input:checked + .tp9-switch-track::before {
                 transform: translateX(14px);
                 background: #fff;
@@ -26473,8 +26387,6 @@ dashboardButton.style.visibility = 'hidden';
                 padding: 9px;
                 border: 1px solid rgba(255,255,255,.08);
                 border-radius: 8px;
-                background:
-                    rgba(255,255,255,.05);
                 color: #ddd;
                 font-size: 12.5px;
                 font-weight: 600;
@@ -26485,15 +26397,8 @@ dashboardButton.style.visibility = 'hidden';
                     transform .1s ease;
             }
 
-            .tp9-actions button:hover {
-                background:
-                    rgba(255,255,255,.1);
-            }
-
-            .tp9-actions button:active {
-                transform: scale(.97);
-            }
-
+            
+            
             .tp9-actions button:disabled {
                 opacity: .6;
                 cursor: not-allowed;
@@ -26515,24 +26420,15 @@ dashboardButton.style.visibility = 'hidden';
             }
 
             .tp9-test {
-                background: rgba(145,71,255,.18) !important;
-                border-color: rgba(145,71,255,.4) !important;
                 color: #bf94ff !important;
             }
 
-            .tp9-test:hover {
-                background: rgba(145,71,255,.28) !important;
-            }
-
+            
             .tp9-reset {
                 color: #ff8a8a !important;
             }
 
-            .tp9-reset:hover {
-                background: rgba(255,70,70,.14) !important;
-                border-color: rgba(255,70,70,.35) !important;
-            }
-
+            
             .tp9-actions-secondary {
                 margin-top: 7px;
             }
@@ -26540,27 +26436,14 @@ dashboardButton.style.visibility = 'hidden';
             .tp9-open-stats {
                 width: 100%;
                 margin-top: 12px;
-                padding: 10px;
-                border: 0;
                 border-radius: 8px;
-                background:
-                    linear-gradient(135deg, #9147ff, #772ce8);
-                color: white;
                 font-weight: 700;
                 font-size: 12.5px;
                 cursor: pointer;
-                box-shadow: 0 4px 14px rgba(145,71,255,.3);
-                transition: filter .12s ease, transform .1s ease;
             }
 
-            .tp9-open-stats:hover {
-                filter: brightness(1.1);
-            }
-
-            .tp9-open-stats:active {
-                transform: scale(.98);
-            }
-
+            
+            
             /* =====================================================
                FORMULAIRE AJOUT
             ===================================================== */
@@ -26679,10 +26562,7 @@ dashboardButton.style.visibility = 'hidden';
                     transform .1s ease;
             }
 
-            .tp9-add-form-actions button:active {
-                transform: scale(.97);
-            }
-
+            
             .tp9-cancel-add {
                 border: 1px solid rgba(255,255,255,.1);
                 background: rgba(255,255,255,.05);
@@ -26862,11 +26742,7 @@ dashboardButton.style.visibility = 'hidden';
                 transform: var(--tp9-press-pop);
             }
 
-            .tp9-actions button:hover {
-                transform: var(--tp9-lift);
-                box-shadow: 0 3px 10px rgba(0,0,0,.28);
-            }
-
+            
             /* Écrit APRÈS le :hover : sans ça le survol, qui
                s'applique aussi pendant le clic, gagnerait la
                cascade et l'enfoncement ne se verrait jamais. */
@@ -26896,17 +26772,8 @@ dashboardButton.style.visibility = 'hidden';
                 transform: var(--tp9-slide);
             }
 
-            .tp9-open-stats:hover {
-                filter: brightness(1.08);
-                transform: var(--tp9-lift);
-                box-shadow: 0 6px 18px rgba(145,71,255,.45);
-            }
-
-            .tp9-open-stats:active {
-                transform: var(--tp9-press);
-                box-shadow: 0 2px 8px rgba(145,71,255,.3);
-            }
-
+            
+            
             .tp9-confirm-add:hover {
                 transform: var(--tp9-lift);
                 box-shadow: 0 6px 18px rgba(145,71,255,.4);
@@ -27176,28 +27043,14 @@ dashboardButton.style.visibility = 'hidden';
                 gap: 7px;
                 margin: 0 0 12px;
                 padding: 11px;
-                background:
-                    linear-gradient(120deg, #a970ff, #772ce8 55%, #5b21b6);
 
                 /* Le dégradé est deux fois plus large que le bouton :
                    au survol on le fait GLISSER au lieu d'éclaircir
                    la couleur, ce qui se voit nettement plus. */
 
-                background-size: 200% 100%;
-                background-position: 0 0;
-                transition:
-                    background-position .35s ease,
-                    box-shadow .15s ease,
-                    transform .12s ease;
             }
 
-            .tp9-open-stats:hover {
-                filter: none;
-                background-position: 100% 0;
-                transform: var(--tp9-lift);
-                box-shadow: 0 8px 22px rgba(145,71,255,.5);
-            }
-
+            
             /* =====================================================
                BOUTONS D'ACTION
             ===================================================== */
@@ -27517,12 +27370,6 @@ dashboardButton.style.visibility = 'hidden';
                interne rattrape la lisibilité sur un stream clair. */
 
             #tp9-dashboard {
-                background:
-                    linear-gradient(180deg,
-                        rgba(22,22,28,.88),
-                        rgba(10,10,13,.82));
-                backdrop-filter: blur(20px) saturate(140%);
-                -webkit-backdrop-filter: blur(20px) saturate(140%);
                 border-color: rgba(255,255,255,.12);
             }
 
@@ -27567,11 +27414,7 @@ dashboardButton.style.visibility = 'hidden';
             }
 
             .tp9-block {
-                margin-bottom: 10px;
-                padding: 10px 10px 8px;
                 border-radius: 11px;
-                background: rgba(255,255,255,.028);
-                border: 1px solid rgba(255,255,255,.055);
             }
 
             .tp9-block:last-child {
@@ -28260,15 +28103,8 @@ dashboardButton.style.visibility = 'hidden';
                 --tg-muted: #adadb8;
                 --tg-accent: #9147ff;
                 --tg-off: #3a3a40;
-                width: 340px;
-                height: min(520px, calc(100vh - 16px));
-                max-height: none;
                 box-sizing: border-box;
                 color: var(--tg-text);
-                background: var(--tg-bg);
-                border: 1px solid #34343a;
-                border-radius: 12px;
-                box-shadow: 0 10px 40px rgba(0,0,0,.65);
                 backdrop-filter: none;
                 -webkit-backdrop-filter: none;
                 font-family: Inter, Roobert, "Helvetica Neue", Arial, sans-serif;
@@ -28305,11 +28141,6 @@ dashboardButton.style.visibility = 'hidden';
             #tp9-dashboard .tp9-header {
                 position: relative;
                 flex: none;
-                height: 48px;
-                padding: 0 8px 0 12px;
-                gap: 8px;
-                background: none;
-                border-bottom: 1px solid var(--tg-line);
             }
             #tp9-dashboard .tp9-brand {
                 flex: 1;
@@ -28428,12 +28259,7 @@ dashboardButton.style.visibility = 'hidden';
 
             /* Écrans */
             #tp9-dashboard .tp9-content {
-                display: flex;
-                flex-direction: column;
                 height: calc(100% - 48px);
-                max-height: none;
-                padding: 0;
-                overflow: hidden;
             }
             #tp9-dashboard.tp9-script-off .tp9-content {
                 height: auto;
@@ -28747,10 +28573,7 @@ dashboardButton.style.visibility = 'hidden';
 
             /* Interrupteurs */
             #tp9-dashboard .tp9-toggle-row {
-                min-height: 36px;
                 margin: 0;
-                padding: 0 2px;
-                gap: 10px;
                 border: 0;
                 border-radius: 0;
                 background: none;
@@ -34390,12 +34213,24 @@ dashboardButton.style.visibility = 'hidden';
         statsDashboard.querySelector('.tp9s-reset-stats')
             .addEventListener('click', resetStatsData);
 
-        setInterval(refreshLiveThroughput, 5000);
+        setInterval(function () {
+            if (typeof document !== 'undefined' && document.hidden) return;
+            refreshLiveThroughput();
+        }, 5000);
 
         // Une seconde : c'est le pas du chiffre le plus fin affiché.
         // La fonction sort d'elle-même dès que l'onglet Streamers
-        // n'est pas à l'écran.
-        setInterval(refreshLiveStreamerRows, 1000);
+        // n'est pas à l'écran (ou si l'onglet navigateur est masqué).
+        setInterval(function () {
+            if (typeof document !== 'undefined' && document.hidden) return;
+            refreshLiveStreamerRows();
+        }, 1000);
+
+        document.addEventListener('visibilitychange', function () {
+            if (document.hidden) return;
+            refreshLiveThroughput();
+            refreshLiveStreamerRows();
+        });
 
         // Délégué : le contenu (cartes, tableaux, ...) est
         // reconstruit à chaque rendu, on écoute donc au niveau du
@@ -39128,9 +38963,24 @@ dashboardButton.style.visibility = 'hidden';
                                 event.data &&
                                 event.data.type === 'config'
                             ) {
+                                var __tp_prevVsp = (typeof __vsp_on === 'function') ? __vsp_on() : false;
                                 __tp_config =
                                     event.data.config;
                                 __tp_channelAll403 = {};
+                                var __tp_nextVsp = (typeof __vsp_on === 'function') ? __vsp_on() : false;
+                                if (
+                                    __tp_prevVsp !== __tp_nextVsp &&
+                                    typeof __sp_streams === 'object' &&
+                                    __sp_streams
+                                ) {
+                                    Object.keys(__sp_streams).forEach(function(ch){
+                                        var st = __sp_streams[ch];
+                                        if (st && typeof __sp_forget === 'function') {
+                                            __sp_forget(st);
+                                        }
+                                        delete __sp_streams[ch];
+                                    });
+                                }
                                 if (
                                     typeof __sp_streams === 'object' &&
                                     __sp_streams &&
@@ -41004,10 +40854,6 @@ dashboardButton.style.visibility = 'hidden';
                 codecs = String(codecs || "");
                 return codecs.indexOf("hev") === 0 || codecs.indexOf("hvc") === 0;
             }
-            function __sp_isAvc(codecs){
-                codecs = String(codecs || "");
-                return codecs.indexOf("avc") === 0 || codecs.indexOf("av0") === 0;
-            }
             function __sp_area(resolution){
                 var parts = String(resolution || "").split("x");
                 return (Number(parts[0]) || 0) * (Number(parts[1]) || 0);
@@ -41150,13 +40996,14 @@ dashboardButton.style.visibility = 'hidden';
                     }
                     var info = __sp_streams[channel];
                     if (info) {
-                        var recentlyActive = (
+                        var sameEngineMaster = Boolean(info.fromSwapPlus) === Boolean(vspActiveForUsher);
+                        var recentlyActive = sameEngineMaster && (
                             (info.lastSeenAt && (Date.now() - info.lastSeenAt) < 45000) ||
                             (info.lastReload && (Date.now() - info.lastReload) < 45000) ||
                             (info.lastEndAt && (Date.now() - info.lastEndAt) < 45000)
                         );
                         var alive = recentlyActive && !vspActiveForUsher;
-                        if (!alive && !vspActiveForUsher) {
+                        if (!alive && sameEngineMaster && !vspActiveForUsher) {
                             try {
                                 alive = info.list.length > 0 &&
                                     (await __tp_originalFetch(info.list[0].url)).status === 200;
@@ -41170,6 +41017,7 @@ dashboardButton.style.visibility = 'hidden';
                     if (!info) {
                         __sp_reloaded = false;
                         info = __sp_readMaster(channel, text, url);
+                        info.fromSwapPlus = Boolean(vspActiveForUsher);
                         __sp_streams[channel] = info;
                     }
                     info.lastSeenAt = Date.now();
@@ -41238,25 +41086,6 @@ dashboardButton.style.visibility = 'hidden';
                         }
                     };
                     __sp_post({ type: "spGql", id: id, body: JSON.stringify(body) });
-                });
-            }
-            function __sp_token(channel, type){
-                return __sp_gql({
-                    operationName: "PlaybackAccessToken",
-                    variables: {
-                        isLive: true,
-                        login: channel,
-                        isVod: false,
-                        vodID: "",
-                        playerType: type,
-                        platform: type === "autoplay" ? "android" : "web"
-                    },
-                    extensions: {
-                        persistedQuery: {
-                            version: 1,
-                            sha256Hash: __sp_TOKEN_HASH
-                        }
-                    }
                 });
             }
             // Le rendu du secours le plus proche de celui qu'on regarde
@@ -41656,15 +41485,6 @@ dashboardButton.style.visibility = 'hidden';
                     out.push(ln);
                 }
                 return out.join(__sp_NL);
-            }
-            function __sp_typeLabel(type){
-                if (type === "autoplay") {
-                    return "lecteur autoplay sans pub";
-                }
-                if (type === "proxy") {
-                    return "proxy";
-                }
-                return type;
             }
             // Diagnostic : ce que Twitch annonce de la pub à l'avance
             // (durée, nombre de pubs de la coupure), pour savoir si on
@@ -45933,6 +45753,1049 @@ dashboardButton.style.visibility = 'hidden';
         }
     }
 
+    // ============================================================
+    // EXCLURE LES LIVES DE « REPRENDRE LA LECTURE » (ANTI-VOD LIVE)
+    // ============================================================
+    // Inspiré de TvVodHistorySync (XtraPlus) et renforcé côté réseau :
+    // 1. Bloque en amont toute mutation UpdateUserViewedVideo émise
+    //    pendant un live (hors /videos/...), sans jamais toucher aux
+    //    VOD ouvertes manuellement sur /videos/<id>.
+    // 2. Mémorise les sessions live regardées (chaîne, début, archive)
+    //    et filtre immédiatement les réponses « Reprendre la lecture »
+    //    (viewedVideos / personalSections continue_watching) pour les
+    //    archives de lives en cours ou regardés.
+    // 3. Remet à zéro (position: 0 via updateUserViewedVideo) la VOD
+    //    d'archive du live côté serveur Twitch à la sortie du stream
+    //    et lors des chargements d'historique, nettoyant aussi XtraPlus
+    //    et l'application mobile.
+    var LIVE_VOD_SESSIONS_KEY = 'tp9_live_vod_sessions_v1';
+    var LIVE_VOD_EXPLICIT_KEY = 'tp9_explicit_vods_v1';
+    var LIVE_VOD_MAX_SESSIONS = 80;
+    var LIVE_VOD_MAX_EXPLICIT = 150;
+    var LIVE_VOD_SESSION_MAX_AGE_MS = 7 * 24 * 3600 * 1000;
+    var LIVE_VOD_STREAM_MATCH_WINDOW_MS = 20 * 60 * 1000;
+    var LIVE_VOD_RESET_COOLDOWN_MS = 12 * 1000;
+
+    var liveVodSessionsCache = null;
+    var liveVodExplicitCache = null;
+    var liveVodLastFlushAt = 0;
+    var liveVodCachedUserId = null;
+    var liveVodUserIdPromise = null;
+    var liveVodLastResetByVideo = Object.create(null);
+    var liveVodLookupInFlight = Object.create(null);
+    var liveVodDelayedTimers = Object.create(null);
+    var liveVodCurrentChannel = null;
+    var liveVodCurrentEnteredAt = 0;
+
+    function liveVodResumeBlockOn() {
+        return !scriptIsOff() && !!(typeof pageConfig !== 'undefined' && pageConfig && pageConfig.noLiveVodResume);
+    }
+
+    function liveVodParseIsoMs(iso) {
+        if (!iso || typeof iso !== 'string') return 0;
+        var t = Date.parse(iso);
+        return Number.isFinite(t) && t > 0 ? t : 0;
+    }
+
+    function liveVodIsNumericId(id) {
+        return typeof id === 'string' && /^\d+$/.test(id.trim());
+    }
+
+    function liveVodLoadExplicitMap() {
+        if (liveVodExplicitCache) return liveVodExplicitCache;
+        var out = Object.create(null);
+        try {
+            var raw = localStorage.getItem(LIVE_VOD_EXPLICIT_KEY);
+            if (raw) {
+                var parsed = JSON.parse(raw);
+                if (parsed && typeof parsed === 'object') {
+                    Object.keys(parsed).forEach(function (k) {
+                        var ts = Number(parsed[k]);
+                        if (liveVodIsNumericId(k) && Number.isFinite(ts) && ts > 0) {
+                            out[k] = ts;
+                        }
+                    });
+                }
+            }
+        } catch (e) {}
+        liveVodExplicitCache = out;
+        return out;
+    }
+
+    function liveVodSaveExplicitMap(map) {
+        try {
+            var pairs = Object.keys(map).map(function (k) {
+                return [k, map[k]];
+            });
+            pairs.sort(function (a, b) { return b[1] - a[1]; });
+            var trimmed = {};
+            var nextCache = Object.create(null);
+            for (var i = 0; i < pairs.length && i < LIVE_VOD_MAX_EXPLICIT; i++) {
+                trimmed[pairs[i][0]] = pairs[i][1];
+                nextCache[pairs[i][0]] = pairs[i][1];
+            }
+            liveVodExplicitCache = nextCache;
+            localStorage.setItem(LIVE_VOD_EXPLICIT_KEY, JSON.stringify(trimmed));
+        } catch (e) {}
+    }
+
+    function liveVodMarkExplicitOpened(videoId, atMs) {
+        var clean = String(videoId || '').trim();
+        if (!liveVodIsNumericId(clean)) return;
+        var map = liveVodLoadExplicitMap();
+        var now = typeof atMs === 'number' && atMs > 0 ? atMs : Date.now();
+        var prev = map[clean];
+        map[clean] = prev && prev > 0 ? Math.min(prev, now) : now;
+        liveVodSaveExplicitMap(map);
+        if (liveVodDelayedTimers[clean]) {
+            clearTimeout(liveVodDelayedTimers[clean]);
+            delete liveVodDelayedTimers[clean];
+        }
+    }
+
+    function liveVodIsExplicitOpened(videoId) {
+        var clean = String(videoId || '').trim();
+        if (!liveVodIsNumericId(clean)) return false;
+        var map = liveVodLoadExplicitMap();
+        return !!map[clean];
+    }
+
+    function liveVodLoadSessions() {
+        if (liveVodSessionsCache) return liveVodSessionsCache;
+        var list = [];
+        var now = Date.now();
+        try {
+            var raw = localStorage.getItem(LIVE_VOD_SESSIONS_KEY);
+            if (raw) {
+                var arr = JSON.parse(raw);
+                if (Array.isArray(arr)) {
+                    for (var i = 0; i < arr.length; i++) {
+                        var o = arr[i];
+                        if (!o || typeof o !== 'object') continue;
+                        var login = String(o.l || '').trim().toLowerCase();
+                        var cid = o.c ? String(o.c).trim() : null;
+                        var aid = o.v && liveVodIsNumericId(String(o.v)) ? String(o.v).trim() : null;
+                        if (!login && !cid && !aid) continue;
+                        var opened = Number(o.o) || 0;
+                        var seen = Number(o.u) || opened;
+                        if (opened <= 0 && seen <= 0) continue;
+                        var lastSeen = Math.max(opened, seen);
+                        if (now - lastSeen > LIVE_VOD_SESSION_MAX_AGE_MS) continue;
+                        list.push({
+                            channelId: cid || null,
+                            channelLogin: login,
+                            streamId: o.s ? String(o.s).trim() : null,
+                            streamStartMs: Number(o.st) || 0,
+                            openedAtMs: opened > 0 ? opened : lastSeen,
+                            lastSeenAtMs: lastSeen,
+                            archiveVideoId: aid
+                        });
+                    }
+                }
+            }
+        } catch (e) {}
+        list.sort(function (a, b) { return b.lastSeenAtMs - a.lastSeenAtMs; });
+        if (list.length > LIVE_VOD_MAX_SESSIONS) {
+            list = list.slice(0, LIVE_VOD_MAX_SESSIONS);
+        }
+        liveVodSessionsCache = list;
+        return list;
+    }
+
+    function liveVodSaveSessions(sessions) {
+        try {
+            var sorted = sessions.slice().sort(function (a, b) {
+                return b.lastSeenAtMs - a.lastSeenAtMs;
+            }).slice(0, LIVE_VOD_MAX_SESSIONS);
+            liveVodSessionsCache = sorted;
+            var compact = sorted.map(function (s) {
+                var o = { o: s.openedAtMs, u: s.lastSeenAtMs };
+                if (s.channelId) o.c = s.channelId;
+                if (s.channelLogin) o.l = s.channelLogin;
+                if (s.streamId) o.s = s.streamId;
+                if (s.streamStartMs > 0) o.st = s.streamStartMs;
+                if (s.archiveVideoId) o.v = s.archiveVideoId;
+                return o;
+            });
+            localStorage.setItem(LIVE_VOD_SESSIONS_KEY, JSON.stringify(compact));
+            liveVodLastFlushAt = Date.now();
+        } catch (e) {}
+    }
+
+    function liveVodRecordSession(info) {
+        if (!liveVodResumeBlockOn() || !info) return null;
+        var cleanCid = info.channelId ? String(info.channelId).trim() : null;
+        var cleanLogin = info.channelLogin ? String(info.channelLogin).trim().toLowerCase() : '';
+        var cleanSid = info.streamId ? String(info.streamId).trim() : null;
+        var rawVid = info.archiveVideoId ? String(info.archiveVideoId).trim() : '';
+        var cleanVid = liveVodIsNumericId(rawVid) ? rawVid : null;
+        if (!cleanCid && !cleanLogin && !cleanVid) return null;
+
+        var startMs = typeof info.streamStartMs === 'number' && Number.isFinite(info.streamStartMs) && info.streamStartMs > 0
+            ? info.streamStartMs
+            : liveVodParseIsoMs(info.streamCreatedAt);
+        var now = Date.now();
+        var touchTimestamp = info.touchTimestamp !== false;
+        var forcePersist = info.forcePersist !== false;
+        var sessions = liveVodLoadSessions();
+
+        var idx = -1;
+        for (var i = 0; i < sessions.length; i++) {
+            var s = sessions[i];
+            if (cleanVid && s.archiveVideoId === cleanVid) { idx = i; break; }
+            if (cleanSid && s.streamId === cleanSid) { idx = i; break; }
+            var sameCh = (cleanCid && s.channelId === cleanCid) || (cleanLogin && s.channelLogin === cleanLogin);
+            if (sameCh) {
+                if (startMs > 0 && s.streamStartMs > 0) {
+                    if (Math.abs(startMs - s.streamStartMs) <= LIVE_VOD_STREAM_MATCH_WINDOW_MS) {
+                        idx = i;
+                        break;
+                    }
+                } else if (now - s.lastSeenAtMs <= 45 * 60 * 1000) {
+                    idx = i;
+                    break;
+                }
+            }
+        }
+
+        var enriched = false;
+        var entry;
+        if (idx >= 0) {
+            var prev = sessions[idx];
+            var mCid = cleanCid || prev.channelId;
+            var mLogin = cleanLogin || prev.channelLogin;
+            var mSid = cleanSid || prev.streamId;
+            var mStart = startMs > 0 ? startMs : prev.streamStartMs;
+            var mVid = cleanVid || prev.archiveVideoId;
+            enriched = (mCid !== prev.channelId || mLogin !== prev.channelLogin || mSid !== prev.streamId || mStart !== prev.streamStartMs || mVid !== prev.archiveVideoId);
+            entry = {
+                channelId: mCid,
+                channelLogin: mLogin,
+                streamId: mSid,
+                streamStartMs: mStart,
+                openedAtMs: touchTimestamp ? Math.min(prev.openedAtMs, now) : prev.openedAtMs,
+                lastSeenAtMs: touchTimestamp ? Math.max(prev.lastSeenAtMs, now) : prev.lastSeenAtMs,
+                archiveVideoId: mVid
+            };
+            sessions.splice(idx, 1);
+            sessions.unshift(entry);
+        } else {
+            enriched = true;
+            entry = {
+                channelId: cleanCid,
+                channelLogin: cleanLogin,
+                streamId: cleanSid,
+                streamStartMs: startMs,
+                openedAtMs: now,
+                lastSeenAtMs: now,
+                archiveVideoId: cleanVid
+            };
+            sessions.unshift(entry);
+            if (sessions.length > LIVE_VOD_MAX_SESSIONS) {
+                sessions.length = LIVE_VOD_MAX_SESSIONS;
+            }
+        }
+
+        if (forcePersist || enriched || (now - liveVodLastFlushAt >= 60 * 1000)) {
+            liveVodSaveSessions(sessions);
+        }
+        return entry;
+    }
+
+    function liveVodNoteDvrCache(channel, cacheEntry) {
+        if (!liveVodResumeBlockOn() || !channel || !cacheEntry) return;
+        var cleanCh = String(channel).trim().toLowerCase();
+        var activeLive = typeof expVodGetLivePageChannel === 'function' ? expVodGetLivePageChannel() : null;
+        if (!activeLive || activeLive !== cleanCh) return;
+        liveVodRecordSession({
+            channelLogin: cleanCh,
+            channelId: cacheEntry.channelId || null,
+            streamId: cacheEntry.streamId || null,
+            streamStartMs: Number.isFinite(cacheEntry.startWall) ? cacheEntry.startWall : 0,
+            archiveVideoId: cacheEntry.id || null,
+            forcePersist: true
+        });
+    }
+
+    function liveVodIsOngoingRecording(video) {
+        if (!video || typeof video !== 'object') return false;
+        var vid = video.id ? String(video.id).trim() : '';
+        var thumb = String(video.previewThumbnailURL || video.thumbnailURL || '');
+        if (thumb && thumb.indexOf('404_processing') >= 0) return true;
+        var st = String(video.status || '').trim();
+        if (st && st.toUpperCase() !== 'RECORDED') return true;
+        var ownerStream = video.owner && video.owner.stream;
+        if (ownerStream && typeof ownerStream === 'object') {
+            var archId = ownerStream.archiveVideo && ownerStream.archiveVideo.id
+                ? String(ownerStream.archiveVideo.id).trim()
+                : '';
+            if (archId && vid && archId === vid) return true;
+            var vStart = liveVodParseIsoMs(video.createdAt || video.publishedAt);
+            var sStart = liveVodParseIsoMs(ownerStream.createdAt);
+            if (vStart > 0 && sStart > 0 && Math.abs(vStart - sStart) <= LIVE_VOD_STREAM_MATCH_WINDOW_MS) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    function liveVodFindMatchingSession(video) {
+        if (!video || typeof video !== 'object') return null;
+        var sessions = liveVodLoadSessions();
+        if (!sessions.length) return null;
+        var vid = video.id ? String(video.id).trim() : '';
+        if (vid) {
+            for (var i = 0; i < sessions.length; i++) {
+                if (sessions[i].archiveVideoId && sessions[i].archiveVideoId === vid) {
+                    return sessions[i];
+                }
+            }
+        }
+        var bType = String(video.broadcastType || '').trim();
+        if (bType && bType.toUpperCase() !== 'ARCHIVE') {
+            return null;
+        }
+        var owner = video.owner && typeof video.owner === 'object' ? video.owner : null;
+        var cid = owner && owner.id ? String(owner.id).trim() : null;
+        var login = owner && owner.login ? String(owner.login).trim().toLowerCase() : '';
+        if (!cid && !login) return null;
+
+        var vStart = liveVodParseIsoMs(video.createdAt || video.publishedAt);
+        if (vStart <= 0) return null;
+        var durSec = Number(video.lengthSeconds) || 0;
+        var vEnd = durSec > 0 ? vStart + durSec * 1000 : Number.MAX_SAFE_INTEGER;
+
+        for (var j = 0; j < sessions.length; j++) {
+            var s = sessions[j];
+            var sameCh = (cid && s.channelId === cid) || (login && s.channelLogin && s.channelLogin === login);
+            if (!sameCh) continue;
+            if (s.streamStartMs > 0 && Math.abs(vStart - s.streamStartMs) <= LIVE_VOD_STREAM_MATCH_WINDOW_MS) {
+                return s;
+            }
+            if (
+                vStart <= s.lastSeenAtMs + 3 * 60 * 1000 &&
+                vEnd >= s.openedAtMs - 3 * 60 * 1000 &&
+                (s.openedAtMs - vStart) <= 48 * 3600 * 1000
+            ) {
+                return s;
+            }
+        }
+        return null;
+    }
+
+    function liveVodShouldExcludeVideo(video) {
+        if (!video || typeof video !== 'object') return false;
+        var vid = video.id ? String(video.id).trim() : '';
+        if (!liveVodIsNumericId(vid)) return false;
+        if (liveVodIsExplicitOpened(vid)) return false;
+
+        if (liveVodIsOngoingRecording(video)) {
+            return true;
+        }
+        var matched = liveVodFindMatchingSession(video);
+        if (!matched) return false;
+
+        var vh = video.self && video.self.viewingHistory;
+        var updatedMs = vh && vh.updatedAt ? liveVodParseIsoMs(vh.updatedAt) : 0;
+        // Si la VOD a été regardée plus tard sur un autre appareil (> 10 min après la fin du live), on la conserve.
+        if (updatedMs > 0 && updatedMs > matched.lastSeenAtMs + 10 * 60 * 1000) {
+            return false;
+        }
+        if (matched.archiveVideoId !== vid) {
+            var owner = video.owner || {};
+            liveVodRecordSession({
+                channelId: owner.id || matched.channelId,
+                channelLogin: owner.login || matched.channelLogin,
+                streamId: matched.streamId,
+                streamCreatedAt: video.createdAt || video.publishedAt,
+                archiveVideoId: vid,
+                touchTimestamp: false,
+                forcePersist: true
+            });
+        }
+        return true;
+    }
+
+    function liveVodGetSyncUserId() {
+        if (liveVodCachedUserId) return liveVodCachedUserId;
+        var parsed = typeof readTwitchStoredUser === 'function' ? readTwitchStoredUser() : null;
+        if (!parsed) {
+            try {
+                var raw = localStorage.getItem('twilight.user');
+                parsed = raw ? JSON.parse(raw) : null;
+            } catch (e) {}
+        }
+        if (parsed && parsed.id && liveVodIsNumericId(String(parsed.id))) {
+            liveVodCachedUserId = String(parsed.id).trim();
+            return liveVodCachedUserId;
+        }
+        return null;
+    }
+
+    function liveVodResolveUserId() {
+        var syncId = liveVodGetSyncUserId();
+        if (syncId) return Promise.resolve(syncId);
+        if (liveVodUserIdPromise) return liveVodUserIdPromise;
+        if (typeof getTwitchAuthHeaderFallback === 'function' && !getTwitchAuthHeaderFallback()) {
+            return Promise.resolve(null);
+        }
+        liveVodUserIdPromise = (typeof sendAuthenticatedTwitchGql === 'function'
+            ? sendAuthenticatedTwitchGql({ query: 'query { currentUser { id } }' })
+            : Promise.resolve(null)
+        ).then(function (json) {
+            var root = Array.isArray(json) ? json[0] : json;
+            var uid = root && root.data && root.data.currentUser && root.data.currentUser.id
+                ? String(root.data.currentUser.id).trim()
+                : null;
+            if (uid && liveVodIsNumericId(uid)) {
+                liveVodCachedUserId = uid;
+                return uid;
+            }
+            return null;
+        }).catch(function () {
+            return null;
+        }).finally(function () {
+            liveVodUserIdPromise = null;
+        });
+        return liveVodUserIdPromise;
+    }
+
+    function liveVodBuildAuthHeaders() {
+        var authHeader = typeof getTwitchAuthHeaderFallback === 'function' ? getTwitchAuthHeaderFallback() : null;
+        if (!authHeader) return null;
+        var devId = typeof getTwitchDeviceIdFallback === 'function' ? getTwitchDeviceIdFallback() : null;
+        var headers = {
+            'Content-Type': 'text/plain;charset=UTF-8',
+            'Client-ID': (spHeaders && spHeaders['Client-ID']) || SP_CLIENT_ID
+        };
+        headers['Authorization'] = authHeader;
+        if (devId) headers['X-Device-Id'] = devId;
+        SP_HEADER_NAMES.forEach(function (name) {
+            if (spHeaders && spHeaders[name]) headers[name] = spHeaders[name];
+        });
+        return headers;
+    }
+
+    function liveVodResetOnTwitch(videoId, channelHint, opts) {
+        if (!liveVodResumeBlockOn()) return Promise.resolve(false);
+        var cleanId = String(videoId || '').trim();
+        if (!liveVodIsNumericId(cleanId)) return Promise.resolve(false);
+        if (liveVodIsExplicitOpened(cleanId)) return Promise.resolve(false);
+
+        var options = opts || {};
+        var now = Date.now();
+        var lastAt = liveVodLastResetByVideo[cleanId] || 0;
+        if (!options.force && (now - lastAt) < LIVE_VOD_RESET_COOLDOWN_MS) {
+            return Promise.resolve(false);
+        }
+
+        var headers = liveVodBuildAuthHeaders();
+        if (!headers) return Promise.resolve(false);
+
+        function sendReset(userId) {
+            if (!userId || liveVodIsExplicitOpened(cleanId)) return Promise.resolve(false);
+            liveVodLastResetByVideo[cleanId] = Date.now();
+            var payload = JSON.stringify({
+                operationName: 'TwitchGuardResetLiveVodHistory',
+                query: 'mutation TwitchGuardResetLiveVodHistory($input: UpdateUserViewedVideoInput!) { updateUserViewedVideo(input: $input) { video { id } } }',
+                variables: {
+                    input: {
+                        userID: userId,
+                        videoID: cleanId,
+                        position: 0,
+                        videoType: 'VOD'
+                    }
+                }
+            });
+            var fetchOpts = {
+                method: 'POST',
+                headers: headers,
+                body: payload
+            };
+            if (options.keepalive) {
+                fetchOpts.keepalive = true;
+            }
+            var req;
+            try {
+                req = spNativeFetch('https://gql.twitch.tv/gql', fetchOpts);
+            } catch (eKa) {
+                delete fetchOpts.keepalive;
+                req = spNativeFetch('https://gql.twitch.tv/gql', fetchOpts);
+            }
+            return req.then(function (r) {
+                return r && r.ok ? r.json().catch(function () { return null; }) : null;
+            }).then(function (data) {
+                var root = Array.isArray(data) ? data[0] : data;
+                var ok = !!(root && root.data && root.data.updateUserViewedVideo && !(root.errors && root.errors.length));
+                if (ok && typeof logEvent === 'function' && pageConfig && pageConfig.detailedLogs) {
+                    logEvent('info', '🧹 Historique VOD live nettoyé : ' + (channelHint ? channelHint + ' · ' : '') + 'VOD ' + cleanId + ' retirée de « Reprendre la lecture »');
+                }
+                return ok;
+            }).catch(function () {
+                return false;
+            });
+        }
+
+        if (options.keepalive) {
+            var syncUid = liveVodGetSyncUserId();
+            return syncUid ? sendReset(syncUid) : Promise.resolve(false);
+        }
+        return liveVodResolveUserId().then(sendReset);
+    }
+
+    function liveVodResolveAndResetChannel(channelLogin, sessionSnapshot, opts) {
+        if (!liveVodResumeBlockOn() || !channelLogin) return;
+        var cleanCh = String(channelLogin).trim().toLowerCase();
+        var options = opts || {};
+
+        var knownVid = (sessionSnapshot && sessionSnapshot.archiveVideoId) || null;
+        if (!knownVid && typeof dvrVodCache !== 'undefined' && dvrVodCache && dvrVodCache[cleanCh]) {
+            var dvrId = dvrVodCache[cleanCh].id;
+            if (dvrId && liveVodIsNumericId(String(dvrId))) {
+                knownVid = String(dvrId);
+            }
+        }
+        if (!knownVid) {
+            var sessions = liveVodLoadSessions();
+            for (var i = 0; i < sessions.length; i++) {
+                if (sessions[i].channelLogin === cleanCh && sessions[i].archiveVideoId) {
+                    knownVid = sessions[i].archiveVideoId;
+                    break;
+                }
+            }
+        }
+
+        function scheduleReset(vid) {
+            if (!vid || !liveVodIsNumericId(vid) || liveVodIsExplicitOpened(vid)) return;
+            liveVodResetOnTwitch(vid, cleanCh, options);
+            // Second passage différé (+7 s) au cas où Twitch enregistre la dernière
+            // position de visionnage quelques secondes après la fermeture du flux.
+            if (!options.keepalive) {
+                if (liveVodDelayedTimers[vid]) {
+                    clearTimeout(liveVodDelayedTimers[vid]);
+                }
+                liveVodDelayedTimers[vid] = setTimeout(function () {
+                    delete liveVodDelayedTimers[vid];
+                    if (!liveVodResumeBlockOn() || liveVodIsExplicitOpened(vid)) return;
+                    var curLive = typeof expVodGetLivePageChannel === 'function' ? expVodGetLivePageChannel() : null;
+                    if (curLive === cleanCh) return;
+                    liveVodResetOnTwitch(vid, cleanCh, { force: true });
+                }, 7000);
+            }
+        }
+
+        if (knownVid) {
+            scheduleReset(knownVid);
+            return;
+        }
+        if (options.keepalive || liveVodLookupInFlight[cleanCh]) return;
+        liveVodLookupInFlight[cleanCh] = true;
+
+        var headers = liveVodBuildAuthHeaders() || {
+            'Content-Type': 'text/plain;charset=UTF-8',
+            'Client-ID': SP_CLIENT_ID
+        };
+        spNativeFetch('https://gql.twitch.tv/gql', {
+            method: 'POST',
+            headers: headers,
+            body: JSON.stringify({
+                query: 'query($login:String!){user(login:$login){id login stream{id createdAt archiveVideo{id}} videos(first:1,type:ARCHIVE,sort:TIME){edges{node{id createdAt status broadcastType}}}}}',
+                variables: { login: cleanCh }
+            })
+        }).then(function (r) {
+            return r && r.ok ? r.json().catch(function () { return null; }) : null;
+        }).then(function (json) {
+            var root = Array.isArray(json) ? json[0] : json;
+            var user = root && root.data && root.data.user;
+            if (!user) return;
+            var stream = user.stream;
+            var resolvedVid = stream && stream.archiveVideo && stream.archiveVideo.id
+                ? String(stream.archiveVideo.id).trim()
+                : null;
+            var streamStartIso = stream && stream.createdAt ? stream.createdAt : null;
+            if (!resolvedVid) {
+                var edge = user.videos && user.videos.edges && user.videos.edges[0];
+                var node = edge && edge.node;
+                if (node && node.id && liveVodIsNumericId(String(node.id))) {
+                    var nodeStart = liveVodParseIsoMs(node.createdAt);
+                    var refMs = (sessionSnapshot && sessionSnapshot.openedAtMs) || Date.now();
+                    if (
+                        (node.status && String(node.status).toUpperCase() !== 'RECORDED') ||
+                        (nodeStart > 0 && Math.abs(refMs - nodeStart) <= 18 * 3600 * 1000)
+                    ) {
+                        resolvedVid = String(node.id).trim();
+                        if (!streamStartIso && node.createdAt) streamStartIso = node.createdAt;
+                    }
+                }
+            }
+            if (resolvedVid && liveVodIsNumericId(resolvedVid)) {
+                liveVodRecordSession({
+                    channelId: user.id || null,
+                    channelLogin: cleanCh,
+                    streamId: stream && stream.id ? String(stream.id) : null,
+                    streamCreatedAt: streamStartIso,
+                    archiveVideoId: resolvedVid,
+                    touchTimestamp: false,
+                    forcePersist: true
+                });
+                scheduleReset(resolvedVid);
+            }
+        }).catch(function () {}).finally(function () {
+            delete liveVodLookupInFlight[cleanCh];
+        });
+    }
+
+    function liveVodOnChannelNavigation(prevChannel, nextChannel) {
+        var curVod = typeof getCurrentVodRouteId === 'function' ? getCurrentVodRouteId() : null;
+        if (curVod) {
+            liveVodMarkExplicitOpened(curVod);
+        }
+        var nextLive = typeof expVodGetLivePageChannel === 'function' ? expVodGetLivePageChannel() : null;
+        if (nextLive === liveVodCurrentChannel) {
+            return;
+        }
+        var prevLive = liveVodCurrentChannel || (prevChannel ? String(prevChannel).trim().toLowerCase() : null);
+
+        if (prevLive && prevLive !== nextLive) {
+            var prevWatchedMs = liveVodCurrentEnteredAt > 0 ? (Date.now() - liveVodCurrentEnteredAt) : 0;
+            if (liveVodResumeBlockOn() && (prevWatchedMs >= 3000 || liveVodCurrentChannel === prevLive)) {
+                var sessions = liveVodLoadSessions();
+                var snap = null;
+                for (var i = 0; i < sessions.length; i++) {
+                    if (sessions[i].channelLogin === prevLive) { snap = sessions[i]; break; }
+                }
+                liveVodResolveAndResetChannel(prevLive, snap, { keepalive: false });
+            }
+        }
+
+        if (nextLive) {
+            liveVodCurrentChannel = nextLive;
+            liveVodCurrentEnteredAt = Date.now();
+            if (liveVodResumeBlockOn()) {
+                var dvrInfo = (typeof dvrVodCache !== 'undefined' && dvrVodCache && dvrVodCache[nextLive]) || null;
+                liveVodRecordSession({
+                    channelLogin: nextLive,
+                    channelId: dvrInfo && dvrInfo.channelId ? dvrInfo.channelId : null,
+                    streamId: dvrInfo && dvrInfo.streamId ? dvrInfo.streamId : null,
+                    streamStartMs: dvrInfo && Number.isFinite(dvrInfo.startWall) ? dvrInfo.startWall : 0,
+                    archiveVideoId: dvrInfo && dvrInfo.id ? dvrInfo.id : null,
+                    forcePersist: true
+                });
+            }
+        } else {
+            liveVodCurrentChannel = null;
+            liveVodCurrentEnteredAt = 0;
+        }
+    }
+
+    function liveVodIsViewedVideoMutationOp(op) {
+        if (!op || typeof op !== 'object') return false;
+        var opName = String(op.operationName || '');
+        if (opName === 'TwitchGuardResetLiveVodHistory') return false;
+        if (/UpdateUserViewedVideo|SetUserViewedVideo|SaveUserViewedVideo/i.test(opName)) return true;
+        if (typeof op.query === 'string' && op.query.indexOf('updateUserViewedVideo') >= 0) return true;
+        return false;
+    }
+
+    function liveVodExtractMutationMeta(op) {
+        var vars = op && op.variables && typeof op.variables === 'object' ? op.variables : null;
+        if (!vars) return null;
+        var input = vars.input && typeof vars.input === 'object' ? vars.input : vars;
+        var vid = input.videoID || input.videoId || vars.videoID || vars.videoId || input.id || vars.id || '';
+        vid = String(vid || '').trim();
+        var posRaw = input.position !== undefined ? input.position : vars.position;
+        var posNum = Number(posRaw);
+        var vType = input.videoType || vars.videoType || '';
+        return {
+            videoId: vid,
+            position: Number.isFinite(posNum) ? posNum : null,
+            videoType: String(vType || ''),
+            hasInputObj: !!(vars.input && typeof vars.input === 'object')
+        };
+    }
+
+    function liveVodShouldBlockMutation(videoId, position) {
+        if (!liveVodResumeBlockOn()) return false;
+        if (position === 0) return false;
+        var cleanVid = String(videoId || '').trim();
+        if (!liveVodIsNumericId(cleanVid)) return false;
+
+        var curVodRoute = typeof getCurrentVodRouteId === 'function' ? getCurrentVodRouteId() : null;
+        if (curVodRoute && String(curVodRoute) === cleanVid) {
+            liveVodMarkExplicitOpened(cleanVid);
+            return false;
+        }
+        if (liveVodIsExplicitOpened(cleanVid)) {
+            return false;
+        }
+
+        // Sur une page live (hors /videos/...) : bloquer systématiquement !
+        var curLive = typeof expVodGetLivePageChannel === 'function' ? expVodGetLivePageChannel() : null;
+        if (curLive) {
+            liveVodRecordSession({
+                channelLogin: curLive,
+                archiveVideoId: cleanVid,
+                forcePersist: true
+            });
+            return true;
+        }
+
+        // Hors page VOD : bloquer aussi si la VOD correspond à une session live récente
+        var sessions = liveVodLoadSessions();
+        for (var i = 0; i < sessions.length; i++) {
+            if (sessions[i].archiveVideoId === cleanVid) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    function liveVodInterceptGqlRequest(bodyStr) {
+        if (!liveVodResumeBlockOn() || !bodyStr || typeof bodyStr !== 'string') return null;
+        if (
+            bodyStr.indexOf('ViewedVideo') < 0 &&
+            bodyStr.indexOf('viewedVideo') < 0
+        ) {
+            return null;
+        }
+        if (bodyStr.indexOf('TwitchGuardResetLiveVodHistory') >= 0) return null;
+        try {
+            var parsed = JSON.parse(bodyStr);
+            if (!Array.isArray(parsed)) {
+                if (!liveVodIsViewedVideoMutationOp(parsed)) return null;
+                var meta = liveVodExtractMutationMeta(parsed);
+                if (!meta || !liveVodShouldBlockMutation(meta.videoId, meta.position)) return null;
+                if (typeof logEvent === 'function' && pageConfig && pageConfig.detailedLogs) {
+                    logEvent('info', '🛡️ Suivi « Reprendre la lecture » bloqué pendant le live (VOD ' + meta.videoId + ')');
+                }
+                return {
+                    immediateResponse: new Response(
+                        JSON.stringify({ data: { updateUserViewedVideo: { video: { id: meta.videoId } } } }),
+                        { status: 200, headers: { 'Content-Type': 'application/json' } }
+                    ),
+                    rewrittenBody: null
+                };
+            }
+
+            var blockedIndices = [];
+            var blockedMeta = Object.create(null);
+            for (var i = 0; i < parsed.length; i++) {
+                var item = parsed[i];
+                if (!liveVodIsViewedVideoMutationOp(item)) continue;
+                var m = liveVodExtractMutationMeta(item);
+                if (m && liveVodShouldBlockMutation(m.videoId, m.position)) {
+                    blockedIndices.push(i);
+                    blockedMeta[i] = m;
+                }
+            }
+            if (!blockedIndices.length) return null;
+
+            if (blockedIndices.length === parsed.length) {
+                var fakeArr = parsed.map(function (_el, idx) {
+                    var vid = blockedMeta[idx] ? blockedMeta[idx].videoId : '';
+                    return { data: { updateUserViewedVideo: { video: { id: vid } } } };
+                });
+                return {
+                    immediateResponse: new Response(JSON.stringify(fakeArr), {
+                        status: 200,
+                        headers: { 'Content-Type': 'application/json' }
+                    }),
+                    rewrittenBody: null
+                };
+            }
+
+            // Lot Apollo mixte : on réécrit position=0 sur place pour préserver l'alignement 1:1
+            // des indices de réponse (compatible persistedQuery & fetchAdsIntercept).
+            var cloned = parsed.slice();
+            for (var b = 0; b < blockedIndices.length; b++) {
+                var idx = blockedIndices[b];
+                var entry = cloned[idx];
+                if (!entry || !entry.variables) continue;
+                var nextVars = Object.assign({}, entry.variables);
+                if (nextVars.input && typeof nextVars.input === 'object') {
+                    nextVars.input = Object.assign({}, nextVars.input, { position: 0 });
+                } else if (nextVars.position !== undefined) {
+                    nextVars.position = 0;
+                }
+                cloned[idx] = Object.assign({}, entry, { variables: nextVars });
+            }
+            return {
+                immediateResponse: null,
+                rewrittenBody: JSON.stringify(cloned)
+            };
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function liveVodShouldFilterResponseForBody(bodyStr) {
+        if (!liveVodResumeBlockOn() || !bodyStr || typeof bodyStr !== 'string') return false;
+        return /ResumeWatching|ContinueWatching|ViewedVideos|PersonalSections/i.test(bodyStr);
+    }
+
+    function liveVodIsContinueWatchingSection(sec) {
+        if (!sec || typeof sec !== 'object') return false;
+        var fields = [
+            sec.type,
+            sec.id,
+            sec.title && typeof sec.title === 'object' ? sec.title.localizedFallback : sec.title
+        ];
+        for (var i = 0; i < fields.length; i++) {
+            var s = String(fields[i] || '');
+            if (/continue[_\s-]*watch|resume[_\s-]*watch|reprendre/i.test(s)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    function liveVodFilterParsedGqlData(rootData) {
+        var result = { changed: false, removedVideos: [] };
+        if (!rootData || typeof rootData !== 'object') return result;
+
+        var seenObj = typeof WeakSet !== 'undefined' ? new WeakSet() : null;
+        var removedIds = Object.create(null);
+
+        function noteRemoved(videoNode) {
+            var vid = videoNode && videoNode.id ? String(videoNode.id).trim() : '';
+            if (vid && !removedIds[vid]) {
+                removedIds[vid] = true;
+                result.removedVideos.push({
+                    id: vid,
+                    channelLogin: (videoNode.owner && videoNode.owner.login) ? String(videoNode.owner.login).toLowerCase() : null
+                });
+            }
+        }
+
+        function filterVideoCollection(container) {
+            if (!container || typeof container !== 'object') return;
+            if (Array.isArray(container.edges)) {
+                var nextEdges = [];
+                var edgeChanged = false;
+                for (var e = 0; e < container.edges.length; e++) {
+                    var edge = container.edges[e];
+                    var node = edge && edge.node;
+                    if (node && liveVodShouldExcludeVideo(node)) {
+                        edgeChanged = true;
+                        noteRemoved(node);
+                    } else {
+                        nextEdges.push(edge);
+                    }
+                }
+                if (edgeChanged) {
+                    container.edges = nextEdges;
+                    result.changed = true;
+                }
+            }
+            if (Array.isArray(container.nodes)) {
+                var nextNodes = [];
+                var nodeChanged = false;
+                for (var n = 0; n < container.nodes.length; n++) {
+                    var nd = container.nodes[n];
+                    if (nd && liveVodShouldExcludeVideo(nd)) {
+                        nodeChanged = true;
+                        noteRemoved(nd);
+                    } else {
+                        nextNodes.push(nd);
+                    }
+                }
+                if (nodeChanged) {
+                    container.nodes = nextNodes;
+                    result.changed = true;
+                }
+            }
+            if (Array.isArray(container.items)) {
+                var nextItems = [];
+                var itemChanged = false;
+                for (var k = 0; k < container.items.length; k++) {
+                    var it = container.items[k];
+                    var content = (it && it.content && typeof it.content === 'object') ? it.content : it;
+                    if (content && content.__typename === 'Video' && liveVodShouldExcludeVideo(content)) {
+                        itemChanged = true;
+                        noteRemoved(content);
+                    } else {
+                        nextItems.push(it);
+                    }
+                }
+                if (itemChanged) {
+                    container.items = nextItems;
+                    result.changed = true;
+                }
+            }
+        }
+
+        function walk(obj, depth) {
+            if (!obj || typeof obj !== 'object' || depth > 12) return;
+            if (seenObj) {
+                if (seenObj.has(obj)) return;
+                seenObj.add(obj);
+            }
+            if (Array.isArray(obj)) {
+                for (var i = 0; i < obj.length; i++) {
+                    walk(obj[i], depth + 1);
+                }
+                return;
+            }
+            if (obj.currentUser && typeof obj.currentUser === 'object') {
+                if (obj.currentUser.id && liveVodIsNumericId(String(obj.currentUser.id))) {
+                    liveVodCachedUserId = String(obj.currentUser.id).trim();
+                }
+                if (obj.currentUser.viewedVideos && typeof obj.currentUser.viewedVideos === 'object') {
+                    filterVideoCollection(obj.currentUser.viewedVideos);
+                }
+            }
+            if (obj.viewedVideos && typeof obj.viewedVideos === 'object') {
+                filterVideoCollection(obj.viewedVideos);
+            }
+            if (Array.isArray(obj.personalSections)) {
+                for (var p = 0; p < obj.personalSections.length; p++) {
+                    var sec = obj.personalSections[p];
+                    if (liveVodIsContinueWatchingSection(sec)) {
+                        filterVideoCollection(sec);
+                    }
+                }
+            }
+            var keys = Object.keys(obj);
+            for (var ki = 0; ki < keys.length; ki++) {
+                var val = obj[keys[ki]];
+                if (val && typeof val === 'object') {
+                    walk(val, depth + 1);
+                }
+            }
+        }
+
+        walk(rootData, 0);
+        return result;
+    }
+
+    function liveVodObserveGqlResponse(data) {
+        if (!liveVodResumeBlockOn() || !data || typeof data !== 'object') return;
+        try {
+            var activeLive = typeof expVodGetLivePageChannel === 'function' ? expVodGetLivePageChannel() : null;
+            var items = Array.isArray(data) ? data : [data];
+            for (var i = 0; i < items.length; i++) {
+                var d = items[i] && items[i].data;
+                if (!d || typeof d !== 'object') continue;
+                if (d.currentUser && d.currentUser.id && liveVodIsNumericId(String(d.currentUser.id))) {
+                    liveVodCachedUserId = String(d.currentUser.id).trim();
+                }
+                if (activeLive) {
+                    var u = d.user || d.channel;
+                    if (u && typeof u === 'object') {
+                        var uLogin = String(u.login || '').trim().toLowerCase();
+                        if (uLogin === activeLive && u.stream && typeof u.stream === 'object') {
+                            var archId = u.stream.archiveVideo && u.stream.archiveVideo.id
+                                ? String(u.stream.archiveVideo.id).trim()
+                                : null;
+                            if (archId || u.stream.id) {
+                                liveVodRecordSession({
+                                    channelId: u.id || null,
+                                    channelLogin: uLogin,
+                                    streamId: u.stream.id || null,
+                                    streamCreatedAt: u.stream.createdAt || null,
+                                    archiveVideoId: archId,
+                                    forcePersist: !!archId
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (e) {}
+    }
+
+    function liveVodSweepViewedVideos() {
+        if (!liveVodResumeBlockOn()) return;
+        var headers = liveVodBuildAuthHeaders();
+        if (!headers) return;
+        var query = 'query { currentUser { id viewedVideos(first: 25) { edges { node { id status broadcastType createdAt publishedAt lengthSeconds previewThumbnailURL(width: 320, height: 180) owner { id login stream { id createdAt archiveVideo { id } } } self { viewingHistory { position updatedAt } } } } } } }';
+        spNativeFetch('https://gql.twitch.tv/gql', {
+            method: 'POST',
+            headers: headers,
+            body: JSON.stringify({ query: query })
+        }).then(function (r) {
+            return r && r.ok ? r.json().catch(function () { return null; }) : null;
+        }).then(function (json) {
+            if (!json) return;
+            var res = liveVodFilterParsedGqlData(json);
+            if (res && res.removedVideos && res.removedVideos.length) {
+                res.removedVideos.forEach(function (rv) {
+                    liveVodResetOnTwitch(rv.id, rv.channelLogin, { force: false });
+                });
+            }
+        }).catch(function () {});
+    }
+
+    function liveVodHandleOptionToggle(enabled) {
+        if (!enabled) return;
+        var curVod = typeof getCurrentVodRouteId === 'function' ? getCurrentVodRouteId() : null;
+        if (curVod) {
+            liveVodMarkExplicitOpened(curVod);
+        }
+        var curLive = typeof expVodGetLivePageChannel === 'function' ? expVodGetLivePageChannel() : null;
+        if (curLive) {
+            liveVodCurrentChannel = curLive;
+            liveVodCurrentEnteredAt = Date.now();
+            var dvrInfo = (typeof dvrVodCache !== 'undefined' && dvrVodCache && dvrVodCache[curLive]) || null;
+            liveVodRecordSession({
+                channelLogin: curLive,
+                channelId: dvrInfo && dvrInfo.channelId ? dvrInfo.channelId : null,
+                streamId: dvrInfo && dvrInfo.streamId ? dvrInfo.streamId : null,
+                streamStartMs: dvrInfo && Number.isFinite(dvrInfo.startWall) ? dvrInfo.startWall : 0,
+                archiveVideoId: dvrInfo && dvrInfo.id ? dvrInfo.id : null,
+                forcePersist: true
+            });
+        }
+        liveVodSweepViewedVideos();
+    }
+
+    (function initLiveVodResumeGuard() {
+        try {
+            var initVod = typeof getCurrentVodRouteId === 'function' ? getCurrentVodRouteId() : null;
+            if (initVod) {
+                liveVodMarkExplicitOpened(initVod);
+            }
+            var initLive = typeof expVodGetLivePageChannel === 'function' ? expVodGetLivePageChannel() : null;
+            if (initLive) {
+                liveVodCurrentChannel = initLive;
+                liveVodCurrentEnteredAt = Date.now();
+                if (liveVodResumeBlockOn()) {
+                    liveVodRecordSession({ channelLogin: initLive, forcePersist: true });
+                }
+            }
+            setInterval(function () {
+                if (!liveVodResumeBlockOn()) return;
+                var curLive = typeof expVodGetLivePageChannel === 'function' ? expVodGetLivePageChannel() : null;
+                if (curLive) {
+                    if (liveVodCurrentChannel !== curLive) {
+                        liveVodCurrentChannel = curLive;
+                        liveVodCurrentEnteredAt = Date.now();
+                    }
+                    var dvrInfo = (typeof dvrVodCache !== 'undefined' && dvrVodCache && dvrVodCache[curLive]) || null;
+                    liveVodRecordSession({
+                        channelLogin: curLive,
+                        channelId: dvrInfo && dvrInfo.channelId ? dvrInfo.channelId : null,
+                        streamId: dvrInfo && dvrInfo.streamId ? dvrInfo.streamId : null,
+                        streamStartMs: dvrInfo && Number.isFinite(dvrInfo.startWall) ? dvrInfo.startWall : 0,
+                        archiveVideoId: dvrInfo && dvrInfo.id ? dvrInfo.id : null,
+                        forcePersist: false
+                    });
+                }
+            }, 30000);
+            window.addEventListener('pagehide', function () {
+                if (!liveVodResumeBlockOn()) return;
+                var leavingLive = liveVodCurrentChannel || (typeof expVodGetLivePageChannel === 'function' ? expVodGetLivePageChannel() : null);
+                if (!leavingLive) return;
+                var sessions = liveVodLoadSessions();
+                var snap = null;
+                for (var i = 0; i < sessions.length; i++) {
+                    if (sessions[i].channelLogin === leavingLive) { snap = sessions[i]; break; }
+                }
+                liveVodResolveAndResetChannel(leavingLive, snap, { keepalive: true });
+            });
+        } catch (eInitLv) {}
+    })();
+
     (function installUpstreamAdNetworkHooks() {
         // 1. XMLHttpRequest (identique à ERR_BLOCKED_BY_CLIENT d'uBlock Origin)
         try {
@@ -46067,6 +46930,7 @@ dashboardButton.style.visibility = 'hidden';
     window.fetch = function (input, init) {
         var isGql = false;
         var fetchAdsIntercept = null;
+        var liveVodFilterResp = false;
         var swapPlusEmbedMeta = null;
         var swapPlusOrigInit = null;
         try {
@@ -46096,6 +46960,18 @@ dashboardButton.style.visibility = 'hidden';
                     fetchAdsIntercept = interceptGqlFetchAdsRequest(init.body);
                     if (fetchAdsIntercept && fetchAdsIntercept.immediateResponse) {
                         return Promise.resolve(fetchAdsIntercept.immediateResponse);
+                    }
+                    var liveVodIntercept = liveVodInterceptGqlRequest(init.body);
+                    if (liveVodIntercept) {
+                        if (liveVodIntercept.immediateResponse) {
+                            return Promise.resolve(liveVodIntercept.immediateResponse);
+                        }
+                        if (liveVodIntercept.rewrittenBody && liveVodIntercept.rewrittenBody !== init.body) {
+                            init = Object.assign({}, init, { body: liveVodIntercept.rewrittenBody });
+                        }
+                    }
+                    if (liveVodShouldFilterResponseForBody(init.body)) {
+                        liveVodFilterResp = true;
                     }
                 }
                 if (init && vaftPlaybackOn() && typeof init.body === 'string') {
@@ -46191,14 +47067,50 @@ dashboardButton.style.visibility = 'hidden';
                 }).catch(function () { return res; });
             });
         }
+        if (liveVodFilterResp && p && typeof p.then === 'function') {
+            p = p.then(function (res) {
+                if (!res || !res.ok || !liveVodResumeBlockOn()) return res;
+                return res.clone().text().then(function (txt) {
+                    if (!txt || (txt.indexOf('viewedVideos') < 0 && txt.indexOf('personalSections') < 0)) {
+                        return res;
+                    }
+                    try {
+                        var parsedLv = JSON.parse(txt);
+                        var lvRes = liveVodFilterParsedGqlData(parsedLv);
+                        if (lvRes && lvRes.removedVideos && lvRes.removedVideos.length) {
+                            lvRes.removedVideos.forEach(function (rv) {
+                                liveVodResetOnTwitch(rv.id, rv.channelLogin, { force: false });
+                            });
+                        }
+                        if (lvRes && lvRes.changed) {
+                            var lh = new Headers(res.headers);
+                            lh.delete('content-length');
+                            return new Response(JSON.stringify(parsedLv), {
+                                status: res.status,
+                                statusText: res.statusText,
+                                headers: lh
+                            });
+                        }
+                    } catch (eLvResp) {}
+                    return res;
+                }).catch(function () { return res; });
+            });
+        }
         if (isGql && p && typeof p.then === 'function') {
             p.then(function (res) {
                 try {
-                    if (res && res.ok && !res.__tp9GqlInspected && typeof inspectGqlForAutoClaims === 'function') {
+                    if (res && res.ok && !res.__tp9GqlInspected) {
                         res.__tp9GqlInspected = true;
                         var cloned = res.clone();
                         cloned.__tp9GqlInspected = true;
-                        cloned.json().then(inspectGqlForAutoClaims).catch(function () {});
+                        cloned.json().then(function (gqlData) {
+                            if (typeof inspectGqlForAutoClaims === 'function') {
+                                inspectGqlForAutoClaims(gqlData);
+                            }
+                            if (typeof liveVodObserveGqlResponse === 'function') {
+                                liveVodObserveGqlResponse(gqlData);
+                            }
+                        }).catch(function () {});
                     }
                 } catch (e) {}
             }).catch(function () {});
@@ -52655,34 +53567,8 @@ dashboardButton.style.visibility = 'hidden';
     }
 
     function expVodInstallRaidSyncHook() {
-        if (expVodRaidHookInstalled || typeof window.history !== 'object' || !window.history) {
-            return;
-        }
+        // L'interception pushState/replaceState est unifiée dans hookHistoryForNavigation()
         expVodRaidHookInstalled = true;
-        try {
-            var origPushState = window.history.pushState;
-            if (typeof origPushState === 'function' && !origPushState.__tp9RaidHooked) {
-                var hookedPush = function (state, title, url) {
-                    if (expVodTryInterceptRaidUrl(url)) {
-                        return;
-                    }
-                    return origPushState.apply(this, arguments);
-                };
-                hookedPush.__tp9RaidHooked = true;
-                window.history.pushState = hookedPush;
-            }
-            var origReplaceState = window.history.replaceState;
-            if (typeof origReplaceState === 'function' && !origReplaceState.__tp9RaidHooked) {
-                var hookedReplace = function (state, title, url) {
-                    if (expVodTryInterceptRaidUrl(url)) {
-                        return;
-                    }
-                    return origReplaceState.apply(this, arguments);
-                };
-                hookedReplace.__tp9RaidHooked = true;
-                window.history.replaceState = hookedReplace;
-            }
-        } catch (eHist) {}
     }
 
     // ---- Masquage auto du HUD lecteur, Badge latence en bas du tchat & Rideau anti-direct ----
@@ -54167,6 +55053,9 @@ dashboardButton.style.visibility = 'hidden';
         if (typeof handleVodRouteNavigation === 'function') {
             handleVodRouteNavigation();
         }
+        if (typeof liveVodOnChannelNavigation === 'function') {
+            liveVodOnChannelNavigation();
+        }
 
         var channel = getTestChannel();
 
@@ -54286,7 +55175,15 @@ dashboardButton.style.visibility = 'hidden';
         var originalPushState = history.pushState;
         var originalReplaceState = history.replaceState;
 
-        history.pushState = function () {
+        history.pushState = function (state, title, url) {
+            if (
+                typeof expVodRaidHookInstalled !== 'undefined' &&
+                expVodRaidHookInstalled &&
+                typeof expVodTryInterceptRaidUrl === 'function' &&
+                expVodTryInterceptRaidUrl(url)
+            ) {
+                return;
+            }
             var result = originalPushState.apply(this, arguments);
 
             window.dispatchEvent(new Event('tp9-locationchange'));
@@ -54294,7 +55191,15 @@ dashboardButton.style.visibility = 'hidden';
             return result;
         };
 
-        history.replaceState = function () {
+        history.replaceState = function (state, title, url) {
+            if (
+                typeof expVodRaidHookInstalled !== 'undefined' &&
+                expVodRaidHookInstalled &&
+                typeof expVodTryInterceptRaidUrl === 'function' &&
+                expVodTryInterceptRaidUrl(url)
+            ) {
+                return;
+            }
             var result = originalReplaceState.apply(this, arguments);
 
             window.dispatchEvent(new Event('tp9-locationchange'));
@@ -54510,20 +55415,15 @@ dashboardButton.style.visibility = 'hidden';
                 }
             } catch (e) {}
             if (!bttvCachedCookieLogin || !bttvCachedCookieDisplayLower) {
-                try {
-                    var lsRaw = typeof localStorage !== 'undefined' && localStorage ? localStorage.getItem('twilight.user') : null;
-                    if (lsRaw) {
-                        var lsUser = JSON.parse(lsRaw);
-                        if (lsUser && typeof lsUser === 'object') {
-                            if (!bttvCachedCookieLogin && lsUser.login) {
-                                bttvCachedCookieLogin = String(lsUser.login).trim().toLowerCase();
-                            }
-                            if (!bttvCachedCookieDisplayLower && lsUser.displayName) {
-                                bttvCachedCookieDisplayLower = String(lsUser.displayName).trim().toLowerCase();
-                            }
-                        }
+                var lsUser = readTwitchStoredUser();
+                if (lsUser) {
+                    if (!bttvCachedCookieLogin && lsUser.login) {
+                        bttvCachedCookieLogin = String(lsUser.login).trim().toLowerCase();
                     }
-                } catch (eLs) {}
+                    if (!bttvCachedCookieDisplayLower && lsUser.displayName) {
+                        bttvCachedCookieDisplayLower = String(lsUser.displayName).trim().toLowerCase();
+                    }
+                }
             }
         }
         var login = bttvDetectedUserLogin || bttvCachedCookieLogin || '';
@@ -56347,25 +57247,6 @@ dashboardButton.style.visibility = 'hidden';
         return isOnlyEmotes;
     }
 
-    function rgbToHsl(r, g, b) {
-        r /= 255;
-        g /= 255;
-        b /= 255;
-        var max = Math.max(r, g, b), min = Math.min(r, g, b);
-        var h = 0, s = 0, l = (max + min) / 2;
-        if (max !== min) {
-            var d = max - min;
-            s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
-            switch (max) {
-                case r: h = (g - b) / d + (g < b ? 6 : 0); break;
-                case g: h = (b - r) / d + 2; break;
-                case b: h = (r - g) / d + 4; break;
-            }
-            h /= 6;
-        }
-        return [h * 360, s, l];
-    }
-
     function hslToRgbArray(h, s, l) {
         h = ((h % 360) + 360) % 360 / 360;
         var r, g, b;
@@ -56391,11 +57272,6 @@ dashboardButton.style.visibility = 'hidden';
             Math.round(Math.min(Math.max(0, g * 255), 255)),
             Math.round(Math.min(Math.max(0, b * 255), 255))
         ];
-    }
-
-    function hslToRgbString(h, s, l) {
-        var rgb = hslToRgbArray(h, s, l);
-        return 'rgb(' + rgb[0] + ', ' + rgb[1] + ', ' + rgb[2] + ')';
     }
 
     function parseCssColorToRgb(colorStr) {
@@ -62405,21 +63281,12 @@ dashboardButton.style.visibility = 'hidden';
         }
     }
 
-    function creditClaimedChannelPoints(sourceLabel, pointsAmount, claimId) {
-        creditChannelPointsGain(pointsAmount || 50, true, sourceLabel, claimId);
-    }
-
     function getTwitchAuthHeaderFallback() {
         if (spHeaders && spHeaders['Authorization']) return spHeaders['Authorization'];
-        try {
-            var twUser = localStorage.getItem('twilight.user');
-            if (twUser) {
-                var parsed = JSON.parse(twUser);
-                if (parsed && parsed.authToken) {
-                    return 'OAuth ' + parsed.authToken;
-                }
-            }
-        } catch (e) {}
+        var parsed = readTwitchStoredUser();
+        if (parsed && parsed.authToken) {
+            return 'OAuth ' + parsed.authToken;
+        }
         try {
             var m = document.cookie.match(/(?:^|;\s*)auth-token=([^;]+)/);
             if (m && m[1]) {
@@ -63802,13 +64669,6 @@ dashboardButton.style.visibility = 'hidden';
             out.push(card);
         }
         return out;
-    }
-
-    function getFollowedSectionRoot() {
-        var sideNav = document.querySelector('[data-a-target="side-nav-bar"], .side-nav, #side-nav');
-        if (!sideNav) return null;
-        var sec = sideNav.querySelector('.side-nav-section[aria-label*="Chaînes suivies" i], .side-nav-section[aria-label*="Followed" i]');
-        return sec || sideNav;
     }
 
     function findSidebarShowMoreOrLessButton(wantLess) {
@@ -66097,11 +66957,14 @@ dashboardButton.style.visibility = 'hidden';
         setInterval(sansProxyBufferTick, 600);
 
         var observer = new MutationObserver(function (records) {
-            // Un message de tchat ne déplace pas le bouton.
+            // Un message de tchat ne déplace ni le bouton ni les éléments globaux d'UI.
             if (mutationsOnlyInChat(records)) {
                 return;
             }
-            throttledPositionPlayerUI();
+            if (!document.hidden) {
+                scheduleTwitchUIScan();
+                throttledPositionPlayerUI();
+            }
         });
 
         observer.observe(document.body, {
@@ -66111,8 +66974,16 @@ dashboardButton.style.visibility = 'hidden';
 
         window.addEventListener('resize', rafPositionPlayerUI);
         window.addEventListener('scroll', rafPositionPlayerUI, true);
+        document.addEventListener('visibilitychange', function () {
+            if (document.hidden) return;
+            scheduleTwitchUIScan();
+            rafPositionPlayerUI();
+        });
 
-        setInterval(positionPlayerUI, 1500);
+        setInterval(function () {
+            if (document.hidden) return;
+            positionPlayerUI();
+        }, 1500);
 
         // Re-test périodique en arrière-plan : autoTestOnLoad()
         // gère déjà lui-même le cooldown via "Re-test auto",
