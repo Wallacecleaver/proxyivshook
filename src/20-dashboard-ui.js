@@ -5114,6 +5114,35 @@ function showAddProxyForm() {
         .tp9dvr-native-bar .tp9dvr-zone-vod { background: #9147ff; }
         .tp9dvr-native-bar .tp9dvr-head { width: 12px; height: 12px; margin-left: -6px; border-radius: 50%; }
         /* Calque de Twitch posé sur le passé : voir dvrCoverScan. */
-        [data-tp9-cover] { visibility: hidden !important; opacity: 0 !important; }
+        [data-tp9-cover] { visibility: hidden !important; opacity: 0 !important; pointer-events: none !important; }
+        /* Fin de live : masquer l'écran hors ligne / streams précédents de Twitch pendant la lecture DVR */
+        .tp9dvr.tp9dvr-integrated:not(.tp9dvr-live-mode) {
+            z-index: 2;
+            background: #000;
+        }
+        :is(.video-player, .channel-root__player):has(.tp9dvr:not(.tp9dvr-live-mode)) [data-a-target="player-overlay-end-of-stream"],
+        :is(.video-player, .channel-root__player):has(.tp9dvr:not(.tp9dvr-live-mode)) [data-test-selector="sad-overlay"],
+        :is(.video-player, .channel-root__player):has(.tp9dvr:not(.tp9dvr-live-mode)) .offline-recommendations-video-card,
+        :is(.video-player, .channel-root__player):has(.tp9dvr:not(.tp9dvr-live-mode)) [class*="offline-recommendations"],
+        :is(.video-player, .channel-root__player):has(.tp9dvr:not(.tp9dvr-live-mode)) .channel-status-info:not(:has([data-a-target="player-controls"])),
+        :is(.video-player, .channel-root__player):has(.tp9dvr:not(.tp9dvr-live-mode)) .player-overlay-background:not(:has([data-a-target="player-controls"], .tp9dvr-native-bar)) {
+            visibility: hidden !important;
+            opacity: 0 !important;
+            pointer-events: none !important;
+        }
+        :is(.video-player, .channel-root__player):has(.tp9dvr:not(.tp9dvr-live-mode)) .video-player__overlay,
+        :is(.video-player, .channel-root__player):has(.tp9dvr:not(.tp9dvr-live-mode)) [data-a-target="player-controls"] {
+            z-index: 5;
+        }
+        .tp9dvr-native-bar.tp9dvr-standalone-bar {
+            position: absolute;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            z-index: 30;
+            pointer-events: auto;
+            padding: 14px 12px 8px;
+            background: linear-gradient(to top, rgba(0,0,0,.92) 0%, rgba(0,0,0,.6) 65%, transparent 100%);
+        }
 `;
 

@@ -2996,14 +2996,40 @@
         var previous = dvrVideo.style.pointerEvents;
         dvrVideo.style.pointerEvents = 'auto';
         var stack = [];
+        var at = -1;
         try {
-            stack = document.elementsFromPoint(
-                rect.left + rect.width / 2,
-                rect.top + rect.height / 2
-            );
+            // Sonde le centre + 2 points hors axe : en fin de live, l'écran
+            // des streams précédents (grille de cartes VOD) peut laisser un espace
+            // transparent exactement au pixel central (50 %, 50 %).
+            var probes = [
+                [0.5, 0.5],
+                [0.3, 0.35],
+                [0.7, 0.65]
+            ];
+            var seen = new Set();
+            for (var p = 0; p < probes.length; p++) {
+                var pts = document.elementsFromPoint(
+                    rect.left + rect.width * probes[p][0],
+                    rect.top + rect.height * probes[p][1]
+                );
+                var idx = pts.indexOf(dvrVideo);
+                if (p === 0) at = idx;
+                else if (at < 0 && idx >= 0) at = idx;
+                var limit = idx >= 0 ? idx : pts.length;
+                for (var j = 0; j < limit; j++) {
+                    if (!seen.has(pts[j])) {
+                        seen.add(pts[j]);
+                        stack.push(pts[j]);
+                    }
+                }
+            }
+            if (at >= 0) {
+                at = stack.length;
+                stack.push(dvrVideo);
+            }
         } catch (e) {}
         dvrVideo.style.pointerEvents = previous;
-        return { stack: stack, at: stack.indexOf(dvrVideo) };
+        return { stack: stack, at: at };
     }
 
     function dvrDescribeElement(el) {
@@ -3014,17 +3040,26 @@
         return cls ? tag + '.' + cls : tag;
     }
 
-    // Opaque : une image (vidéo, pub, iframe) ou un fond presque plein.
-    // Un calque transparent (la zone cliquable de Twitch) ne cache rien.
+    // Opaque : une image (vidéo, pub, iframe), un fond presque plein,
+    // un dégradé/flou ou un écran de fin de stream / recommandations hors ligne.
     function dvrIsOpaque(el) {
         if (/^(VIDEO|CANVAS|IFRAME|IMG)$/.test(el.tagName)) return true;
         try {
+            var cls = typeof el.className === 'string' ? el.className : '';
+            var target = (el.getAttribute('data-a-target') || '') + ' ' + (el.getAttribute('data-test-selector') || '');
+            if (
+                /offline-recommendations|channel-status-info|end-of-stream|sad-overlay|content-gate|recommendations-video-card|offline-embeds/i.test(cls + ' ' + target)
+            ) {
+                return true;
+            }
             var style = getComputedStyle(el);
-            if (parseFloat(style.opacity) < 0.5 || style.visibility === 'hidden') return false;
+            if (parseFloat(style.opacity) < 0.2 || style.visibility === 'hidden' || style.display === 'none') return false;
+            if (style.backgroundImage && style.backgroundImage !== 'none') return true;
+            if ((style.backdropFilter && style.backdropFilter !== 'none') || (style.webkitBackdropFilter && style.webkitBackdropFilter !== 'none')) return true;
             var bg = style.backgroundColor.match(/rgba?\(([^)]+)\)/);
             if (!bg) return false;
             var parts = bg[1].split(',');
-            return (parts.length > 3 ? parseFloat(parts[3]) : 1) >= 0.5;
+            return (parts.length > 3 ? parseFloat(parts[3]) : 1) >= 0.45;
         } catch (e) {
             return false;
         }
@@ -4189,22 +4224,74 @@
 
     function positionDvrOverlay() {
         if (!dvrOverlay) return;
+        if (dvrLiveVideo && !dvrLiveVideo.isConnected) {
+            var refreshedLive = findPlaybackVideo();
+            if (refreshedLive) dvrLiveVideo = refreshedLive;
+        }
         var controls = dvrNativeControls();
-        var video = dvrLiveVideo;
-        var host = video && video.parentElement;
-        if (!host || !controls) {
+        var video = (dvrLiveVideo && dvrLiveVideo.isConnected) ? dvrLiveVideo : findPlaybackVideo();
+        var playerRoot = typeof dvrFindPlayerRoot === 'function' ? dvrFindPlayerRoot() : null;
+        var host = null;
+        if (video && video.isConnected && video.parentElement) {
+            var vHostRect = video.parentElement.getBoundingClientRect();
+            if (vHostRect.width > 100 && vHostRect.height > 100) {
+                host = video.parentElement;
+            }
+        }
+        if (!host && playerRoot) {
+            host = playerRoot.querySelector('.video-player__container') || playerRoot;
+        }
+        if (!host) {
             if (!(typeof expVodIsStartupGateActive === 'function' && expVodIsStartupGateActive())) {
                 dvrDiagControls('none');
             }
             return;
         }
+        // En fin de live (ou quand Twitch démonte ses contrôles pour afficher l'écran
+        // des précédents streams), on monte tout de même dvrOverlay par-dessus le lecteur
+        // dès qu'on est en retour arrière, avec la barre autonome en bas de l'image.
+        var isReplayingNow = !dvrIsLive();
+        if (!controls && !isReplayingNow) {
+            if (!(typeof expVodIsStartupGateActive === 'function' && expVodIsStartupGateActive())) {
+                dvrDiagControls('none');
+            }
+            return;
+        }
+        if (isReplayingNow && dvrStreamEnded() && playerRoot) {
+            // Fin de stream en lecture DVR : placer dvrOverlay dans la racine visible du lecteur
+            // (au-dessus de l'écran hors ligne / streams précédents, sous les contrôles natifs).
+            var endHost = playerRoot.querySelector('.video-player__container') || playerRoot;
+            if (endHost && endHost.isConnected) {
+                host = endHost;
+            }
+        }
         // Same stacking context as the video, after spAutoplayOverlay so DVR rewind sits on top of ads too.
         var afterVideoNode = (spAutoplayOverlay && spAutoplayOverlay.parentNode === host)
             ? spAutoplayOverlay.nextSibling
-            : video.nextSibling;
+            : (video && video.parentElement === host ? video.nextSibling : null);
         if (dvrOverlay.parentNode !== host || (spAutoplayOverlay && spAutoplayOverlay.parentNode === host && dvrOverlay.nextSibling === spAutoplayOverlay)) {
-            host.insertBefore(dvrOverlay, afterVideoNode);
+            if (afterVideoNode) {
+                host.insertBefore(dvrOverlay, afterVideoNode);
+            } else {
+                host.appendChild(dvrOverlay);
+            }
         }
+        if (!controls) {
+            dvrNativeBar.classList.add('tp9dvr-standalone-bar');
+            if (dvrNativeBar.parentNode !== dvrOverlay) {
+                dvrOverlay.appendChild(dvrNativeBar);
+            }
+            var standaloneGroup = dvrEnsureFallbackGroup();
+            if (standaloneGroup.parentNode !== dvrNativeBar) {
+                dvrNativeBar.appendChild(standaloneGroup);
+            }
+            if (dvrNativeInfo.parentNode !== standaloneGroup) {
+                standaloneGroup.appendChild(dvrNativeInfo);
+            }
+            dvrDiagControls('left');
+            return;
+        }
+        dvrNativeBar.classList.remove('tp9dvr-standalone-bar');
         if (dvrNativeBar.parentNode !== controls) controls.prepend(dvrNativeBar);
         var leftControls = controls.querySelector('.player-controls__left-control-group');
         if (leftControls) {
@@ -4413,17 +4500,33 @@
                 vol = savedBase;
             }
         }
+        function setGainSmooth(param, targetVal) {
+            if (!param) return;
+            var cur = param.value;
+            if (Math.abs(cur - targetVal) < 0.0005) return;
+            try {
+                if (audioNormCtx && typeof param.setTargetAtTime === 'function') {
+                    var nowT = audioNormCtx.currentTime;
+                    if (typeof param.cancelScheduledValues === 'function') {
+                        param.cancelScheduledValues(nowT);
+                    }
+                    param.setTargetAtTime(targetVal, nowT, 0.015);
+                    return;
+                }
+            } catch (eSmooth) {}
+            param.value = targetVal;
+        }
         if (
             vol <= 0.001 ||
             (typeof expVodIsStartupGateActive === 'function' && expVodIsStartupGateActive() && (!dvrOverlay || dvrIsLive()))
         ) {
-            audioNormPreGain.gain.value = 1;
-            audioNormPostGain.gain.value = 0;
+            setGainSmooth(audioNormPreGain.gain, 1);
+            setGainSmooth(audioNormPostGain.gain, 0);
             return;
         }
         var clamped = Math.max(0.08, Math.min(1, vol));
-        audioNormPreGain.gain.value = 1 / clamped;
-        audioNormPostGain.gain.value = clamped;
+        setGainSmooth(audioNormPreGain.gain, 1 / clamped);
+        setGainSmooth(audioNormPostGain.gain, clamped);
     }
 
     var audioBoostGain = null;

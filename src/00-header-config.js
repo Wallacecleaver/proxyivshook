@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitch Guard
 // @namespace    twitch-guard
-// @version      1.16.0
+// @version      1.16.1
 // @author       razeNFR
 // @description  Twitch Guard : bloque les pubs Twitch (Adblock Swap+/Swap/VOD & Proxys), débloque les VOD sub-only, récupère l'audio DMCA, retour arrière live (DVR), émotes BTTV/7TV/FFZ et dashboard de statistiques
 // @match        https://www.twitch.tv/*
@@ -14,6 +14,11 @@
 // ==/UserScript==
 
 // ==Changelog==
+// 1.16.1
+// - Correctif du tchat qui disparaissait lors d'un retour arrière DVR (-30 s) : ne masque plus les messages existants avant d'avoir des commentaires de contexte prêts à injecter, bascule automatiquement sur l'historique IRC live si les commentaires VOD ne sont pas encore indexés et ajoute un filet de sécurité qui restaure les lignes masquées si le tchat devient vide || Fixed chat disappearing when rewinding with DVR (-30s): never hides existing chat messages before verified replay context is ready, falls back to local live IRC history when VOD comments aren't indexed yet, and adds an automatic visibility guard restoring hidden rows if chat ever goes blank
+// - Correctif du retour arrière DVR en fin de live : remonte correctement le lecteur DVR même si Twitch démonte la vidéo live ou ses contrôles pour afficher l'écran hors ligne des streams précédents, masque cet écran (CSS + sonde 3 points & détection dégradés/recommandations) et affiche une barre de contrôles autonome si besoin || Fixed DVR rewind at stream end: properly remounts the DVR overlay even when Twitch unmounts the live video or native controls to show the offline previous-streams screen, hides the end-of-stream recommendations overlay (CSS + 3-point probe & gradient/card detection), and mounts standalone playback controls if needed
+// - Correctif des grésillements/craquements audio sous Firefox en Adblock (Swap normal) avec la normalisation audio : verrouille hls.js à 1.00x (maxLiveSyncPlaybackRate: 1, lowLatencyMode: false, prefetch coupé sous Firefox) et lisse les variations de gain Web Audio via setTargetAtTime || Fixed Firefox audio crackling in Classic Swap with audio normalization enabled: locks hls.js playbackRate to 1.00x (disables lowLatencyMode & prefetch promotion on Firefox) and smooths Web Audio gain transitions via setTargetAtTime
+// - Mode par défaut rétabli sur « Adblock (Swap+) » || Restored "Adblock (Swap+)" as the default mode
 // 1.16.0
 // - Retour d'« Adblock (Swap) » comme mode par défaut et déblocage instantané du 1440p / 4K HEVC lors du passage de Swap+ vers Swap normal sans recharger la page (purge automatique du cache master H.264 dans le Worker dès le changement de mode) || Restored "Adblock (Swap)" as the default mode and fixed instant 1440p / 4K HEVC unlock when switching from Swap+ to Classic Swap without reloading the page (automatically purges the Swap+ H.264 cached master inside the Worker on mode switch)
 // - Architecture modulaire & nettoyage complet (zéro régression) : découpage du dépôt en 11 modules src/ compilés par build.js, suppression de 15 fonctions mortes, déduplication stricte des règles CSS masquées, unification du hook history.pushState/replaceState et du lecteur twilight.user || Modular architecture & full code cleanup (zero regression): split repository into 11 src/ modules built via build.js, removed 15 dead functions, deduplicated strictly shadowed CSS rules, and unified history.pushState/replaceState and twilight.user readers
@@ -147,7 +152,7 @@
         Math.random().toString(36).substring(2, 9);
 
     // Doit être tenu à jour avec le @version de l'en-tête du script.
-    var CURRENT_VERSION = '1.16.0';
+    var CURRENT_VERSION = '1.16.1';
 
     // Même URL que @updateURL : contient toujours la dernière version
     // publiée. On la relit nous-même (plutôt que de compter sur le
@@ -1446,7 +1451,7 @@
             hideTwitchTurbo: false,
             proxiesEnabled: false,
             proxyAdsOnly: false,
-            swapPlus: false,
+            swapPlus: true,
             experimentalVodAdblock: false,
             showVodChatSyncBadge: false,
             scriptOff: false,

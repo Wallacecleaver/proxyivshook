@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitch Guard
 // @namespace    twitch-guard
-// @version      1.16.0
+// @version      1.16.1
 // @author       razeNFR
 // @description  Twitch Guard : bloque les pubs Twitch (Adblock Swap+/Swap/VOD & Proxys), débloque les VOD sub-only, récupère l'audio DMCA, retour arrière live (DVR), émotes BTTV/7TV/FFZ et dashboard de statistiques
 // @match        https://www.twitch.tv/*
@@ -14,6 +14,11 @@
 // ==/UserScript==
 
 // ==Changelog==
+// 1.16.1
+// - Correctif du tchat qui disparaissait lors d'un retour arrière DVR (-30 s) : ne masque plus les messages existants avant d'avoir des commentaires de contexte prêts à injecter, bascule automatiquement sur l'historique IRC live si les commentaires VOD ne sont pas encore indexés et ajoute un filet de sécurité qui restaure les lignes masquées si le tchat devient vide || Fixed chat disappearing when rewinding with DVR (-30s): never hides existing chat messages before verified replay context is ready, falls back to local live IRC history when VOD comments aren't indexed yet, and adds an automatic visibility guard restoring hidden rows if chat ever goes blank
+// - Correctif du retour arrière DVR en fin de live : remonte correctement le lecteur DVR même si Twitch démonte la vidéo live ou ses contrôles pour afficher l'écran hors ligne des streams précédents, masque cet écran (CSS + sonde 3 points & détection dégradés/recommandations) et affiche une barre de contrôles autonome si besoin || Fixed DVR rewind at stream end: properly remounts the DVR overlay even when Twitch unmounts the live video or native controls to show the offline previous-streams screen, hides the end-of-stream recommendations overlay (CSS + 3-point probe & gradient/card detection), and mounts standalone playback controls if needed
+// - Correctif des grésillements/craquements audio sous Firefox en Adblock (Swap normal) avec la normalisation audio : verrouille hls.js à 1.00x (maxLiveSyncPlaybackRate: 1, lowLatencyMode: false, prefetch coupé sous Firefox) et lisse les variations de gain Web Audio via setTargetAtTime || Fixed Firefox audio crackling in Classic Swap with audio normalization enabled: locks hls.js playbackRate to 1.00x (disables lowLatencyMode & prefetch promotion on Firefox) and smooths Web Audio gain transitions via setTargetAtTime
+// - Mode par défaut rétabli sur « Adblock (Swap+) » || Restored "Adblock (Swap+)" as the default mode
 // 1.16.0
 // - Retour d'« Adblock (Swap) » comme mode par défaut et déblocage instantané du 1440p / 4K HEVC lors du passage de Swap+ vers Swap normal sans recharger la page (purge automatique du cache master H.264 dans le Worker dès le changement de mode) || Restored "Adblock (Swap)" as the default mode and fixed instant 1440p / 4K HEVC unlock when switching from Swap+ to Classic Swap without reloading the page (automatically purges the Swap+ H.264 cached master inside the Worker on mode switch)
 // - Architecture modulaire & nettoyage complet (zéro régression) : découpage du dépôt en 11 modules src/ compilés par build.js, suppression de 15 fonctions mortes, déduplication stricte des règles CSS masquées, unification du hook history.pushState/replaceState et du lecteur twilight.user || Modular architecture & full code cleanup (zero regression): split repository into 11 src/ modules built via build.js, removed 15 dead functions, deduplicated strictly shadowed CSS rules, and unified history.pushState/replaceState and twilight.user readers
@@ -147,7 +152,7 @@
         Math.random().toString(36).substring(2, 9);
 
     // Doit être tenu à jour avec le @version de l'en-tête du script.
-    var CURRENT_VERSION = '1.16.0';
+    var CURRENT_VERSION = '1.16.1';
 
     // Même URL que @updateURL : contient toujours la dernière version
     // publiée. On la relit nous-même (plutôt que de compter sur le
@@ -1446,7 +1451,7 @@
             hideTwitchTurbo: false,
             proxiesEnabled: false,
             proxyAdsOnly: false,
-            swapPlus: false,
+            swapPlus: true,
             experimentalVodAdblock: false,
             showVodChatSyncBadge: false,
             scriptOff: false,
@@ -12289,7 +12294,36 @@ function showAddProxyForm() {
         .tp9dvr-native-bar .tp9dvr-zone-vod { background: #9147ff; }
         .tp9dvr-native-bar .tp9dvr-head { width: 12px; height: 12px; margin-left: -6px; border-radius: 50%; }
         /* Calque de Twitch posé sur le passé : voir dvrCoverScan. */
-        [data-tp9-cover] { visibility: hidden !important; opacity: 0 !important; }
+        [data-tp9-cover] { visibility: hidden !important; opacity: 0 !important; pointer-events: none !important; }
+        /* Fin de live : masquer l'écran hors ligne / streams précédents de Twitch pendant la lecture DVR */
+        .tp9dvr.tp9dvr-integrated:not(.tp9dvr-live-mode) {
+            z-index: 2;
+            background: #000;
+        }
+        :is(.video-player, .channel-root__player):has(.tp9dvr:not(.tp9dvr-live-mode)) [data-a-target="player-overlay-end-of-stream"],
+        :is(.video-player, .channel-root__player):has(.tp9dvr:not(.tp9dvr-live-mode)) [data-test-selector="sad-overlay"],
+        :is(.video-player, .channel-root__player):has(.tp9dvr:not(.tp9dvr-live-mode)) .offline-recommendations-video-card,
+        :is(.video-player, .channel-root__player):has(.tp9dvr:not(.tp9dvr-live-mode)) [class*="offline-recommendations"],
+        :is(.video-player, .channel-root__player):has(.tp9dvr:not(.tp9dvr-live-mode)) .channel-status-info:not(:has([data-a-target="player-controls"])),
+        :is(.video-player, .channel-root__player):has(.tp9dvr:not(.tp9dvr-live-mode)) .player-overlay-background:not(:has([data-a-target="player-controls"], .tp9dvr-native-bar)) {
+            visibility: hidden !important;
+            opacity: 0 !important;
+            pointer-events: none !important;
+        }
+        :is(.video-player, .channel-root__player):has(.tp9dvr:not(.tp9dvr-live-mode)) .video-player__overlay,
+        :is(.video-player, .channel-root__player):has(.tp9dvr:not(.tp9dvr-live-mode)) [data-a-target="player-controls"] {
+            z-index: 5;
+        }
+        .tp9dvr-native-bar.tp9dvr-standalone-bar {
+            position: absolute;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            z-index: 30;
+            pointer-events: auto;
+            padding: 14px 12px 8px;
+            background: linear-gradient(to top, rgba(0,0,0,.92) 0%, rgba(0,0,0,.6) 65%, transparent 100%);
+        }
 `;
 
     // ============================================================
@@ -12340,9 +12374,19 @@ function showAddProxyForm() {
             (dvrNativeInfo && dvrNativeInfo.querySelector(selector));
     }
 
+    function dvrFindPlayerRoot() {
+        var video = (dvrLiveVideo && dvrLiveVideo.isConnected) ? dvrLiveVideo : findPlaybackVideo();
+        if (video && video.isConnected) {
+            var p = video.closest('.video-player');
+            if (p) return p;
+        }
+        return document.querySelector(
+            '.channel-root__player .video-player, .persistent-player .video-player, .video-player, .channel-root__player'
+        );
+    }
+
     function dvrNativeControls() {
-        var video = dvrLiveVideo || findPlaybackVideo();
-        var player = video && video.closest('.video-player');
+        var player = dvrFindPlayerRoot();
         return player && player.querySelector('[data-a-target="player-controls"]');
     }
 
@@ -14747,6 +14791,12 @@ function showAddProxyForm() {
         dvrFrozenTimelineMax = null;
 
         dvrOverlay.classList.add('tp9dvr-live-mode');
+        if (typeof dvrUncoverPicture === 'function') {
+            dvrUncoverPicture();
+        }
+        if (typeof positionDvrOverlay === 'function') {
+            positionDvrOverlay();
+        }
 
         dvrSetStatus('');
 
@@ -14780,6 +14830,17 @@ function showAddProxyForm() {
         }
 
         dvrOverlay.classList.remove('tp9dvr-live-mode');
+        if (typeof positionDvrOverlay === 'function') {
+            positionDvrOverlay();
+        }
+        if (typeof dvrCoverScan === 'function') {
+            setTimeout(function () {
+                if (dvrOverlay && !dvrIsLive()) {
+                    positionDvrOverlay();
+                    dvrCoverScan(true);
+                }
+            }, 120);
+        }
 
         // Figée AVANT toute autre chose : tout le calage du passé
         // se fait sur cette valeur (voir dvrReferenceAhead).
@@ -22371,14 +22432,40 @@ function showAddProxyForm() {
         var previous = dvrVideo.style.pointerEvents;
         dvrVideo.style.pointerEvents = 'auto';
         var stack = [];
+        var at = -1;
         try {
-            stack = document.elementsFromPoint(
-                rect.left + rect.width / 2,
-                rect.top + rect.height / 2
-            );
+            // Sonde le centre + 2 points hors axe : en fin de live, l'écran
+            // des streams précédents (grille de cartes VOD) peut laisser un espace
+            // transparent exactement au pixel central (50 %, 50 %).
+            var probes = [
+                [0.5, 0.5],
+                [0.3, 0.35],
+                [0.7, 0.65]
+            ];
+            var seen = new Set();
+            for (var p = 0; p < probes.length; p++) {
+                var pts = document.elementsFromPoint(
+                    rect.left + rect.width * probes[p][0],
+                    rect.top + rect.height * probes[p][1]
+                );
+                var idx = pts.indexOf(dvrVideo);
+                if (p === 0) at = idx;
+                else if (at < 0 && idx >= 0) at = idx;
+                var limit = idx >= 0 ? idx : pts.length;
+                for (var j = 0; j < limit; j++) {
+                    if (!seen.has(pts[j])) {
+                        seen.add(pts[j]);
+                        stack.push(pts[j]);
+                    }
+                }
+            }
+            if (at >= 0) {
+                at = stack.length;
+                stack.push(dvrVideo);
+            }
         } catch (e) {}
         dvrVideo.style.pointerEvents = previous;
-        return { stack: stack, at: stack.indexOf(dvrVideo) };
+        return { stack: stack, at: at };
     }
 
     function dvrDescribeElement(el) {
@@ -22389,17 +22476,26 @@ function showAddProxyForm() {
         return cls ? tag + '.' + cls : tag;
     }
 
-    // Opaque : une image (vidéo, pub, iframe) ou un fond presque plein.
-    // Un calque transparent (la zone cliquable de Twitch) ne cache rien.
+    // Opaque : une image (vidéo, pub, iframe), un fond presque plein,
+    // un dégradé/flou ou un écran de fin de stream / recommandations hors ligne.
     function dvrIsOpaque(el) {
         if (/^(VIDEO|CANVAS|IFRAME|IMG)$/.test(el.tagName)) return true;
         try {
+            var cls = typeof el.className === 'string' ? el.className : '';
+            var target = (el.getAttribute('data-a-target') || '') + ' ' + (el.getAttribute('data-test-selector') || '');
+            if (
+                /offline-recommendations|channel-status-info|end-of-stream|sad-overlay|content-gate|recommendations-video-card|offline-embeds/i.test(cls + ' ' + target)
+            ) {
+                return true;
+            }
             var style = getComputedStyle(el);
-            if (parseFloat(style.opacity) < 0.5 || style.visibility === 'hidden') return false;
+            if (parseFloat(style.opacity) < 0.2 || style.visibility === 'hidden' || style.display === 'none') return false;
+            if (style.backgroundImage && style.backgroundImage !== 'none') return true;
+            if ((style.backdropFilter && style.backdropFilter !== 'none') || (style.webkitBackdropFilter && style.webkitBackdropFilter !== 'none')) return true;
             var bg = style.backgroundColor.match(/rgba?\(([^)]+)\)/);
             if (!bg) return false;
             var parts = bg[1].split(',');
-            return (parts.length > 3 ? parseFloat(parts[3]) : 1) >= 0.5;
+            return (parts.length > 3 ? parseFloat(parts[3]) : 1) >= 0.45;
         } catch (e) {
             return false;
         }
@@ -23564,22 +23660,74 @@ function showAddProxyForm() {
 
     function positionDvrOverlay() {
         if (!dvrOverlay) return;
+        if (dvrLiveVideo && !dvrLiveVideo.isConnected) {
+            var refreshedLive = findPlaybackVideo();
+            if (refreshedLive) dvrLiveVideo = refreshedLive;
+        }
         var controls = dvrNativeControls();
-        var video = dvrLiveVideo;
-        var host = video && video.parentElement;
-        if (!host || !controls) {
+        var video = (dvrLiveVideo && dvrLiveVideo.isConnected) ? dvrLiveVideo : findPlaybackVideo();
+        var playerRoot = typeof dvrFindPlayerRoot === 'function' ? dvrFindPlayerRoot() : null;
+        var host = null;
+        if (video && video.isConnected && video.parentElement) {
+            var vHostRect = video.parentElement.getBoundingClientRect();
+            if (vHostRect.width > 100 && vHostRect.height > 100) {
+                host = video.parentElement;
+            }
+        }
+        if (!host && playerRoot) {
+            host = playerRoot.querySelector('.video-player__container') || playerRoot;
+        }
+        if (!host) {
             if (!(typeof expVodIsStartupGateActive === 'function' && expVodIsStartupGateActive())) {
                 dvrDiagControls('none');
             }
             return;
         }
+        // En fin de live (ou quand Twitch démonte ses contrôles pour afficher l'écran
+        // des précédents streams), on monte tout de même dvrOverlay par-dessus le lecteur
+        // dès qu'on est en retour arrière, avec la barre autonome en bas de l'image.
+        var isReplayingNow = !dvrIsLive();
+        if (!controls && !isReplayingNow) {
+            if (!(typeof expVodIsStartupGateActive === 'function' && expVodIsStartupGateActive())) {
+                dvrDiagControls('none');
+            }
+            return;
+        }
+        if (isReplayingNow && dvrStreamEnded() && playerRoot) {
+            // Fin de stream en lecture DVR : placer dvrOverlay dans la racine visible du lecteur
+            // (au-dessus de l'écran hors ligne / streams précédents, sous les contrôles natifs).
+            var endHost = playerRoot.querySelector('.video-player__container') || playerRoot;
+            if (endHost && endHost.isConnected) {
+                host = endHost;
+            }
+        }
         // Same stacking context as the video, after spAutoplayOverlay so DVR rewind sits on top of ads too.
         var afterVideoNode = (spAutoplayOverlay && spAutoplayOverlay.parentNode === host)
             ? spAutoplayOverlay.nextSibling
-            : video.nextSibling;
+            : (video && video.parentElement === host ? video.nextSibling : null);
         if (dvrOverlay.parentNode !== host || (spAutoplayOverlay && spAutoplayOverlay.parentNode === host && dvrOverlay.nextSibling === spAutoplayOverlay)) {
-            host.insertBefore(dvrOverlay, afterVideoNode);
+            if (afterVideoNode) {
+                host.insertBefore(dvrOverlay, afterVideoNode);
+            } else {
+                host.appendChild(dvrOverlay);
+            }
         }
+        if (!controls) {
+            dvrNativeBar.classList.add('tp9dvr-standalone-bar');
+            if (dvrNativeBar.parentNode !== dvrOverlay) {
+                dvrOverlay.appendChild(dvrNativeBar);
+            }
+            var standaloneGroup = dvrEnsureFallbackGroup();
+            if (standaloneGroup.parentNode !== dvrNativeBar) {
+                dvrNativeBar.appendChild(standaloneGroup);
+            }
+            if (dvrNativeInfo.parentNode !== standaloneGroup) {
+                standaloneGroup.appendChild(dvrNativeInfo);
+            }
+            dvrDiagControls('left');
+            return;
+        }
+        dvrNativeBar.classList.remove('tp9dvr-standalone-bar');
         if (dvrNativeBar.parentNode !== controls) controls.prepend(dvrNativeBar);
         var leftControls = controls.querySelector('.player-controls__left-control-group');
         if (leftControls) {
@@ -23788,17 +23936,33 @@ function showAddProxyForm() {
                 vol = savedBase;
             }
         }
+        function setGainSmooth(param, targetVal) {
+            if (!param) return;
+            var cur = param.value;
+            if (Math.abs(cur - targetVal) < 0.0005) return;
+            try {
+                if (audioNormCtx && typeof param.setTargetAtTime === 'function') {
+                    var nowT = audioNormCtx.currentTime;
+                    if (typeof param.cancelScheduledValues === 'function') {
+                        param.cancelScheduledValues(nowT);
+                    }
+                    param.setTargetAtTime(targetVal, nowT, 0.015);
+                    return;
+                }
+            } catch (eSmooth) {}
+            param.value = targetVal;
+        }
         if (
             vol <= 0.001 ||
             (typeof expVodIsStartupGateActive === 'function' && expVodIsStartupGateActive() && (!dvrOverlay || dvrIsLive()))
         ) {
-            audioNormPreGain.gain.value = 1;
-            audioNormPostGain.gain.value = 0;
+            setGainSmooth(audioNormPreGain.gain, 1);
+            setGainSmooth(audioNormPostGain.gain, 0);
             return;
         }
         var clamped = Math.max(0.08, Math.min(1, vol));
-        audioNormPreGain.gain.value = 1 / clamped;
-        audioNormPostGain.gain.value = clamped;
+        setGainSmooth(audioNormPreGain.gain, 1 / clamped);
+        setGainSmooth(audioNormPostGain.gain, clamped);
     }
 
     var audioBoostGain = null;
@@ -48942,9 +49106,10 @@ dashboardButton.style.visibility = 'hidden';
                 logEvent('warn', '🛡️ Flux swap sans pub indisponible sur ' + ch + ' : nouvelle tentative en cours');
                 return;
             }
+            var isFirefoxSwap = typeof navigator !== 'undefined' && /Firefox/i.test(navigator.userAgent || '');
             var activeCandIdx = typeof info.candidateIdx === 'number' ? info.candidateIdx : reqCandIdx;
             spAutoplayCandidateIdx = activeCandIdx;
-            spAutoplayPrefetchMax = 1;
+            spAutoplayPrefetchMax = isFirefoxSwap ? 0 : 1;
             spAutoplayPrefetchUrls = {};
             spAutoplayPrefetchErrCount = 0;
             spSyncAutoplayQualityMeta(info.qualityLabel || '', info.playerType || 'autoplay');
@@ -49001,14 +49166,14 @@ dashboardButton.style.visibility = 'hidden';
                     : null;
                 var hlsCfg = {
                     enableWorker: false,
-                    lowLatencyMode: true,
-                    startFragPrefetch: true,
+                    lowLatencyMode: !isFirefoxSwap,
+                    startFragPrefetch: !isFirefoxSwap,
                     backBufferLength: 12,
                     maxBufferLength: 10,
                     maxMaxBufferLength: 16,
-                    liveSyncDurationCount: 1.8,
-                    liveMaxLatencyDurationCount: 4.5,
-                    maxLiveSyncPlaybackRate: 1.02,
+                    liveSyncDurationCount: isFirefoxSwap ? 2.2 : 1.8,
+                    liveMaxLatencyDurationCount: isFirefoxSwap ? 6.0 : 4.5,
+                    maxLiveSyncPlaybackRate: isFirefoxSwap ? 1 : 1.02,
                     fragLoadPolicy: {
                         default: {
                             maxTimeToFirstByteMs: 4500,
@@ -52673,13 +52838,82 @@ dashboardButton.style.visibility = 'hidden';
         };
     }
 
-    function dvrHideExistingChatRows() {
+    var dvrChatVisibilityGuardTimer = null;
+
+    function dvrGetChatMessageContainer() {
         if (typeof document === 'undefined' || typeof document.querySelector !== 'function') {
+            return null;
+        }
+        return (
+            (typeof bttvObservedChatNode !== 'undefined' && bttvObservedChatNode && bttvObservedChatNode.isConnected ? bttvObservedChatNode : null) ||
+            document.querySelector('.chat-scrollable-area__message-container, [data-test-selector="chat-scrollable-area__message-container"]')
+        );
+    }
+
+    function dvrCountVisibleChatRows(container) {
+        var box = container || dvrGetChatMessageContainer();
+        if (!box || typeof box.querySelectorAll !== 'function') return 0;
+        var rows = box.querySelectorAll(
+            '.chat-line__message, [data-a-target="chat-line-message"], ' +
+            '.user-notice-line, [data-test-selector="user-notice-line"], .chat-line__status'
+        );
+        var visible = 0;
+        for (var i = 0; i < rows.length; i++) {
+            var r = rows[i];
+            if (r && r.style && r.style.display !== 'none' && !r.__tp9HiddenBySeek) {
+                visible++;
+            }
+        }
+        return visible;
+    }
+
+    function dvrRestoreHiddenChatRows() {
+        if (dvrChatVisibilityGuardTimer) {
+            clearTimeout(dvrChatVisibilityGuardTimer);
+            dvrChatVisibilityGuardTimer = null;
+        }
+        var container = dvrGetChatMessageContainer();
+        if (!container || typeof container.querySelectorAll !== 'function') {
             return 0;
         }
-        var container =
-            (typeof bttvObservedChatNode !== 'undefined' && bttvObservedChatNode && bttvObservedChatNode.isConnected ? bttvObservedChatNode : null) ||
-            document.querySelector('.chat-scrollable-area__message-container, [data-test-selector="chat-scrollable-area__message-container"]');
+        var rows = container.querySelectorAll(
+            '.chat-line__message, [data-a-target="chat-line-message"], ' +
+            '.user-notice-line, [data-test-selector="user-notice-line"], .chat-line__status'
+        );
+        var restored = 0;
+        for (var i = 0; i < rows.length; i++) {
+            var r = rows[i];
+            if (r && r.__tp9HiddenBySeek) {
+                r.__tp9HiddenBySeek = false;
+                if (!r.__tp9HiddenBySpam && !r.__tp9HiddenBySlow && !r.__tp9HiddenByBlacklist && r.style) {
+                    r.style.display = '';
+                    restored++;
+                }
+            }
+        }
+        if (restored > 0 && typeof reapplySplitChatOnExisting === 'function') {
+            reapplySplitChatOnExisting(container);
+        }
+        return restored;
+    }
+
+    function dvrScheduleChatVisibilityGuard() {
+        if (dvrChatVisibilityGuardTimer) {
+            clearTimeout(dvrChatVisibilityGuardTimer);
+        }
+        dvrChatVisibilityGuardTimer = setTimeout(function () {
+            dvrChatVisibilityGuardTimer = null;
+            // Filet de sécurité : si aucun message rejoué n'est apparu après le masquage
+            // (ex. WebSocket IRC remplacé ou bloqué), on réaffiche les lignes existantes
+            // pour ne jamais laisser le tchat complètement vide.
+            if (dvrCountVisibleChatRows() === 0) {
+                dvrRestoreHiddenChatRows();
+            }
+        }, 450);
+    }
+
+    function dvrHideExistingChatRows() {
+        var container = dvrGetChatMessageContainer();
         if (!container || typeof container.querySelectorAll !== 'function') {
             return 0;
         }
@@ -52775,13 +53009,14 @@ dashboardButton.style.visibility = 'hidden';
             upcoming = upcoming.slice(upcoming.length - EXP_VOD_CHAT_QUEUE_MAX);
         }
 
-        if (hideExisting) {
-            dvrHideExistingChatRows();
-            dvrReplayChatHasCustomView = true;
-        }
         expVodChatQueue = upcoming;
         if (contextLines.length > DVR_VOD_CHAT_CONTEXT_COUNT) {
             contextLines = contextLines.slice(contextLines.length - DVR_VOD_CHAT_CONTEXT_COUNT);
+        }
+        // Ne jamais vider le tchat existant si l'on n'a aucun message de contexte prêt à injecter.
+        if (hideExisting && contextLines.length > 0) {
+            dvrHideExistingChatRows();
+            dvrReplayChatHasCustomView = true;
         }
         if (contextLines.length) {
             var rawCtx = [];
@@ -52790,6 +53025,9 @@ dashboardButton.style.visibility = 'hidden';
                 rawCtx.push(contextLines[c].line);
             }
             dvrDispatchIrcLinesOnSocket(ws, rawCtx, true);
+            if (hideExisting) {
+                dvrScheduleChatVisibilityGuard();
+            }
         }
         if (expVodChatQueue.length || expVodShouldDelayChat()) {
             expVodStartChatFlushTimer();
@@ -52844,8 +53082,8 @@ dashboardButton.style.visibility = 'hidden';
         dvrVodChatLastReqOffsetSec = initialReqOffset;
         dvrVodChatLastMaxOffsetSec = initialReqOffset;
 
-        dvrHideExistingChatRows();
-        dvrReplayChatHasCustomView = true;
+        // Ne pas masquer le tchat avant la réponse GraphQL : sur un recul court (-30 s) en
+        // direct, les commentaires VOD ne sont pas toujours encore indexés par Twitch.
         expVodStartChatFlushTimer();
 
         dvrFetchVodCommentsPage(
@@ -52855,7 +53093,16 @@ dashboardButton.style.visibility = 'hidden';
             function (commentsObj, reqUsed) {
                 dvrVodChatFetchInFlight = false;
                 if (sessionToken !== dvrVodChatSessionToken || !dvrVodChatActive) return;
-                if (!commentsObj || !Array.isArray(commentsObj.edges)) return;
+                if (!commentsObj || !Array.isArray(commentsObj.edges) || !commentsObj.edges.length) {
+                    // Aucun commentaire VOD indexé à cet instant : on garde le tchat visible
+                    // et on bascule sur l'historique IRC live local sans rien effacer.
+                    dvrVodChatActive = false;
+                    if (expVodLiveIrcHistory.length > 0 && expVodLiveIrcChannel === channel) {
+                        dvrSeedFromLiveIrcHistory(channel, expVodEffectiveChatTargetWallMs(Date.now()), false);
+                    }
+                    expVodSyncChatLatencyBadge();
+                    return;
+                }
 
                 var vodEntry = dvrVodCache[channel];
                 var roomId = (vodEntry && vodEntry.channelId) ? String(vodEntry.channelId) : '';
@@ -52888,7 +53135,12 @@ dashboardButton.style.visibility = 'hidden';
                         dvrVodChatMarkSeen(ctxBatch[c].id);
                         ctxLines.push(ctxBatch[c].line);
                     }
-                    dvrDispatchIrcLinesOnSocket(sockNow, ctxLines, true);
+                    if (sockNow && ctxLines.length) {
+                        dvrHideExistingChatRows();
+                        dvrReplayChatHasCustomView = true;
+                        dvrDispatchIrcLinesOnSocket(sockNow, ctxLines, true);
+                        dvrScheduleChatVisibilityGuard();
+                    }
                 }
 
                 for (var u = 0; u < futureBatch.length; u++) {
@@ -53159,12 +53411,12 @@ dashboardButton.style.visibility = 'hidden';
         if (hadCustomReplay || jumpedFar) {
             var curCh = (dvrChannelInUse || getTestChannel() || '').toLowerCase();
             var targetWallMs = expVodEffectiveChatTargetWallMs(Date.now());
-            dvrHideExistingChatRows();
             if (expVodLiveIrcHistory.length > 0 && (!curCh || expVodLiveIrcChannel === curCh)) {
-                dvrSeedFromLiveIrcHistory(curCh, targetWallMs, false);
+                dvrSeedFromLiveIrcHistory(curCh, targetWallMs, true);
                 dvrReplayChatHasCustomView = false;
             } else {
                 expVodChatQueue = [];
+                dvrRestoreHiddenChatRows();
             }
         }
         expVodSyncChatLatencyBadge();
@@ -53185,25 +53437,31 @@ dashboardButton.style.visibility = 'hidden';
         expVodRemoveChatLatencyBadge();
 
         if (hadCustomReplay && !isClosing) {
-            dvrHideExistingChatRows();
             expVodChatQueue = [];
             expVodStopChatFlushTimer();
             var ws = expVodGetActiveIrcSocket(null);
+            var recent = [];
             if (ws && expVodLiveIrcHistory.length > 0 && (!curCh || expVodLiveIrcChannel === curCh)) {
-                var recent = [];
                 for (var i = Math.max(0, expVodLiveIrcHistory.length - DVR_VOD_CHAT_CONTEXT_COUNT); i < expVodLiveIrcHistory.length; i++) {
                     if (!curCh || expVodLiveIrcHistory[i].channel === curCh) {
                         recent.push(expVodLiveIrcHistory[i].line);
                     }
                 }
-                if (recent.length) {
-                    dvrDispatchIrcLinesOnSocket(ws, recent, true);
-                }
+            }
+            if (recent.length && ws) {
+                dvrHideExistingChatRows();
+                dvrDispatchIrcLinesOnSocket(ws, recent, true);
+                dvrScheduleChatVisibilityGuard();
+            } else {
+                dvrRestoreHiddenChatRows();
             }
         } else if (expVodChatQueue.length) {
             expVodFlushChatTick();
         } else {
             expVodStopChatFlushTimer();
+            if (!isClosing) {
+                dvrRestoreHiddenChatRows();
+            }
         }
     }
 
