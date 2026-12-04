@@ -3481,9 +3481,10 @@
                 logEvent('warn', '🛡️ Flux swap sans pub indisponible sur ' + ch + ' : nouvelle tentative en cours');
                 return;
             }
+            var isFirefoxSwap = typeof navigator !== 'undefined' && /Firefox/i.test(navigator.userAgent || '');
             var activeCandIdx = typeof info.candidateIdx === 'number' ? info.candidateIdx : reqCandIdx;
             spAutoplayCandidateIdx = activeCandIdx;
-            spAutoplayPrefetchMax = 1;
+            spAutoplayPrefetchMax = isFirefoxSwap ? 0 : 1;
             spAutoplayPrefetchUrls = {};
             spAutoplayPrefetchErrCount = 0;
             spSyncAutoplayQualityMeta(info.qualityLabel || '', info.playerType || 'autoplay');
@@ -3540,14 +3541,14 @@
                     : null;
                 var hlsCfg = {
                     enableWorker: false,
-                    lowLatencyMode: true,
-                    startFragPrefetch: true,
+                    lowLatencyMode: !isFirefoxSwap,
+                    startFragPrefetch: !isFirefoxSwap,
                     backBufferLength: 12,
                     maxBufferLength: 10,
                     maxMaxBufferLength: 16,
-                    liveSyncDurationCount: 1.8,
-                    liveMaxLatencyDurationCount: 4.5,
-                    maxLiveSyncPlaybackRate: 1.02,
+                    liveSyncDurationCount: isFirefoxSwap ? 2.2 : 1.8,
+                    liveMaxLatencyDurationCount: isFirefoxSwap ? 6.0 : 4.5,
+                    maxLiveSyncPlaybackRate: isFirefoxSwap ? 1 : 1.02,
                     fragLoadPolicy: {
                         default: {
                             maxTimeToFirstByteMs: 4500,
@@ -7212,13 +7213,82 @@
         };
     }
 
-    function dvrHideExistingChatRows() {
+    var dvrChatVisibilityGuardTimer = null;
+
+    function dvrGetChatMessageContainer() {
         if (typeof document === 'undefined' || typeof document.querySelector !== 'function') {
+            return null;
+        }
+        return (
+            (typeof bttvObservedChatNode !== 'undefined' && bttvObservedChatNode && bttvObservedChatNode.isConnected ? bttvObservedChatNode : null) ||
+            document.querySelector('.chat-scrollable-area__message-container, [data-test-selector="chat-scrollable-area__message-container"]')
+        );
+    }
+
+    function dvrCountVisibleChatRows(container) {
+        var box = container || dvrGetChatMessageContainer();
+        if (!box || typeof box.querySelectorAll !== 'function') return 0;
+        var rows = box.querySelectorAll(
+            '.chat-line__message, [data-a-target="chat-line-message"], ' +
+            '.user-notice-line, [data-test-selector="user-notice-line"], .chat-line__status'
+        );
+        var visible = 0;
+        for (var i = 0; i < rows.length; i++) {
+            var r = rows[i];
+            if (r && r.style && r.style.display !== 'none' && !r.__tp9HiddenBySeek) {
+                visible++;
+            }
+        }
+        return visible;
+    }
+
+    function dvrRestoreHiddenChatRows() {
+        if (dvrChatVisibilityGuardTimer) {
+            clearTimeout(dvrChatVisibilityGuardTimer);
+            dvrChatVisibilityGuardTimer = null;
+        }
+        var container = dvrGetChatMessageContainer();
+        if (!container || typeof container.querySelectorAll !== 'function') {
             return 0;
         }
-        var container =
-            (typeof bttvObservedChatNode !== 'undefined' && bttvObservedChatNode && bttvObservedChatNode.isConnected ? bttvObservedChatNode : null) ||
-            document.querySelector('.chat-scrollable-area__message-container, [data-test-selector="chat-scrollable-area__message-container"]');
+        var rows = container.querySelectorAll(
+            '.chat-line__message, [data-a-target="chat-line-message"], ' +
+            '.user-notice-line, [data-test-selector="user-notice-line"], .chat-line__status'
+        );
+        var restored = 0;
+        for (var i = 0; i < rows.length; i++) {
+            var r = rows[i];
+            if (r && r.__tp9HiddenBySeek) {
+                r.__tp9HiddenBySeek = false;
+                if (!r.__tp9HiddenBySpam && !r.__tp9HiddenBySlow && !r.__tp9HiddenByBlacklist && r.style) {
+                    r.style.display = '';
+                    restored++;
+                }
+            }
+        }
+        if (restored > 0 && typeof reapplySplitChatOnExisting === 'function') {
+            reapplySplitChatOnExisting(container);
+        }
+        return restored;
+    }
+
+    function dvrScheduleChatVisibilityGuard() {
+        if (dvrChatVisibilityGuardTimer) {
+            clearTimeout(dvrChatVisibilityGuardTimer);
+        }
+        dvrChatVisibilityGuardTimer = setTimeout(function () {
+            dvrChatVisibilityGuardTimer = null;
+            // Filet de sécurité : si aucun message rejoué n'est apparu après le masquage
+            // (ex. WebSocket IRC remplacé ou bloqué), on réaffiche les lignes existantes
+            // pour ne jamais laisser le tchat complètement vide.
+            if (dvrCountVisibleChatRows() === 0) {
+                dvrRestoreHiddenChatRows();
+            }
+        }, 450);
+    }
+
+    function dvrHideExistingChatRows() {
+        var container = dvrGetChatMessageContainer();
         if (!container || typeof container.querySelectorAll !== 'function') {
             return 0;
         }
@@ -7314,13 +7384,14 @@
             upcoming = upcoming.slice(upcoming.length - EXP_VOD_CHAT_QUEUE_MAX);
         }
 
-        if (hideExisting) {
-            dvrHideExistingChatRows();
-            dvrReplayChatHasCustomView = true;
-        }
         expVodChatQueue = upcoming;
         if (contextLines.length > DVR_VOD_CHAT_CONTEXT_COUNT) {
             contextLines = contextLines.slice(contextLines.length - DVR_VOD_CHAT_CONTEXT_COUNT);
+        }
+        // Ne jamais vider le tchat existant si l'on n'a aucun message de contexte prêt à injecter.
+        if (hideExisting && contextLines.length > 0) {
+            dvrHideExistingChatRows();
+            dvrReplayChatHasCustomView = true;
         }
         if (contextLines.length) {
             var rawCtx = [];
@@ -7329,6 +7400,9 @@
                 rawCtx.push(contextLines[c].line);
             }
             dvrDispatchIrcLinesOnSocket(ws, rawCtx, true);
+            if (hideExisting) {
+                dvrScheduleChatVisibilityGuard();
+            }
         }
         if (expVodChatQueue.length || expVodShouldDelayChat()) {
             expVodStartChatFlushTimer();
@@ -7383,8 +7457,8 @@
         dvrVodChatLastReqOffsetSec = initialReqOffset;
         dvrVodChatLastMaxOffsetSec = initialReqOffset;
 
-        dvrHideExistingChatRows();
-        dvrReplayChatHasCustomView = true;
+        // Ne pas masquer le tchat avant la réponse GraphQL : sur un recul court (-30 s) en
+        // direct, les commentaires VOD ne sont pas toujours encore indexés par Twitch.
         expVodStartChatFlushTimer();
 
         dvrFetchVodCommentsPage(
@@ -7394,7 +7468,16 @@
             function (commentsObj, reqUsed) {
                 dvrVodChatFetchInFlight = false;
                 if (sessionToken !== dvrVodChatSessionToken || !dvrVodChatActive) return;
-                if (!commentsObj || !Array.isArray(commentsObj.edges)) return;
+                if (!commentsObj || !Array.isArray(commentsObj.edges) || !commentsObj.edges.length) {
+                    // Aucun commentaire VOD indexé à cet instant : on garde le tchat visible
+                    // et on bascule sur l'historique IRC live local sans rien effacer.
+                    dvrVodChatActive = false;
+                    if (expVodLiveIrcHistory.length > 0 && expVodLiveIrcChannel === channel) {
+                        dvrSeedFromLiveIrcHistory(channel, expVodEffectiveChatTargetWallMs(Date.now()), false);
+                    }
+                    expVodSyncChatLatencyBadge();
+                    return;
+                }
 
                 var vodEntry = dvrVodCache[channel];
                 var roomId = (vodEntry && vodEntry.channelId) ? String(vodEntry.channelId) : '';
@@ -7427,7 +7510,12 @@
                         dvrVodChatMarkSeen(ctxBatch[c].id);
                         ctxLines.push(ctxBatch[c].line);
                     }
-                    dvrDispatchIrcLinesOnSocket(sockNow, ctxLines, true);
+                    if (sockNow && ctxLines.length) {
+                        dvrHideExistingChatRows();
+                        dvrReplayChatHasCustomView = true;
+                        dvrDispatchIrcLinesOnSocket(sockNow, ctxLines, true);
+                        dvrScheduleChatVisibilityGuard();
+                    }
                 }
 
                 for (var u = 0; u < futureBatch.length; u++) {
@@ -7698,12 +7786,12 @@
         if (hadCustomReplay || jumpedFar) {
             var curCh = (dvrChannelInUse || getTestChannel() || '').toLowerCase();
             var targetWallMs = expVodEffectiveChatTargetWallMs(Date.now());
-            dvrHideExistingChatRows();
             if (expVodLiveIrcHistory.length > 0 && (!curCh || expVodLiveIrcChannel === curCh)) {
-                dvrSeedFromLiveIrcHistory(curCh, targetWallMs, false);
+                dvrSeedFromLiveIrcHistory(curCh, targetWallMs, true);
                 dvrReplayChatHasCustomView = false;
             } else {
                 expVodChatQueue = [];
+                dvrRestoreHiddenChatRows();
             }
         }
         expVodSyncChatLatencyBadge();
@@ -7724,25 +7812,31 @@
         expVodRemoveChatLatencyBadge();
 
         if (hadCustomReplay && !isClosing) {
-            dvrHideExistingChatRows();
             expVodChatQueue = [];
             expVodStopChatFlushTimer();
             var ws = expVodGetActiveIrcSocket(null);
+            var recent = [];
             if (ws && expVodLiveIrcHistory.length > 0 && (!curCh || expVodLiveIrcChannel === curCh)) {
-                var recent = [];
                 for (var i = Math.max(0, expVodLiveIrcHistory.length - DVR_VOD_CHAT_CONTEXT_COUNT); i < expVodLiveIrcHistory.length; i++) {
                     if (!curCh || expVodLiveIrcHistory[i].channel === curCh) {
                         recent.push(expVodLiveIrcHistory[i].line);
                     }
                 }
-                if (recent.length) {
-                    dvrDispatchIrcLinesOnSocket(ws, recent, true);
-                }
+            }
+            if (recent.length && ws) {
+                dvrHideExistingChatRows();
+                dvrDispatchIrcLinesOnSocket(ws, recent, true);
+                dvrScheduleChatVisibilityGuard();
+            } else {
+                dvrRestoreHiddenChatRows();
             }
         } else if (expVodChatQueue.length) {
             expVodFlushChatTick();
         } else {
             expVodStopChatFlushTimer();
+            if (!isClosing) {
+                dvrRestoreHiddenChatRows();
+            }
         }
     }
 

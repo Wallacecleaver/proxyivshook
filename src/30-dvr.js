@@ -46,9 +46,19 @@
             (dvrNativeInfo && dvrNativeInfo.querySelector(selector));
     }
 
+    function dvrFindPlayerRoot() {
+        var video = (dvrLiveVideo && dvrLiveVideo.isConnected) ? dvrLiveVideo : findPlaybackVideo();
+        if (video && video.isConnected) {
+            var p = video.closest('.video-player');
+            if (p) return p;
+        }
+        return document.querySelector(
+            '.channel-root__player .video-player, .persistent-player .video-player, .video-player, .channel-root__player'
+        );
+    }
+
     function dvrNativeControls() {
-        var video = dvrLiveVideo || findPlaybackVideo();
-        var player = video && video.closest('.video-player');
+        var player = dvrFindPlayerRoot();
         return player && player.querySelector('[data-a-target="player-controls"]');
     }
 
@@ -2453,6 +2463,12 @@
         dvrFrozenTimelineMax = null;
 
         dvrOverlay.classList.add('tp9dvr-live-mode');
+        if (typeof dvrUncoverPicture === 'function') {
+            dvrUncoverPicture();
+        }
+        if (typeof positionDvrOverlay === 'function') {
+            positionDvrOverlay();
+        }
 
         dvrSetStatus('');
 
@@ -2486,6 +2502,17 @@
         }
 
         dvrOverlay.classList.remove('tp9dvr-live-mode');
+        if (typeof positionDvrOverlay === 'function') {
+            positionDvrOverlay();
+        }
+        if (typeof dvrCoverScan === 'function') {
+            setTimeout(function () {
+                if (dvrOverlay && !dvrIsLive()) {
+                    positionDvrOverlay();
+                    dvrCoverScan(true);
+                }
+            }, 120);
+        }
 
         // Figée AVANT toute autre chose : tout le calage du passé
         // se fait sur cette valeur (voir dvrReferenceAhead).
