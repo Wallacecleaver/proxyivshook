@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitch Guard
 // @namespace    twitch-guard
-// @version      1.16.1
+// @version      1.16.2
 // @author       razeNFR
 // @description  Twitch Guard : bloque les pubs Twitch (Adblock Swap+/Swap/VOD & Proxys), débloque les VOD sub-only, récupère l'audio DMCA, retour arrière live (DVR), émotes BTTV/7TV/FFZ et dashboard de statistiques
 // @match        https://www.twitch.tv/*
@@ -14,6 +14,9 @@
 // ==/UserScript==
 
 // ==Changelog==
+// 1.16.2
+// - Nouveau panneau Tchat VOD natif pour le retour arrière DVR (façon XtraPlus) : remplace l'injection IRC qui était ignorée par le dédoublonnage React de Twitch par un panneau Tchat VOD superposé alimenté directement par VideoCommentsByOffsetOrCursor (+ pont IRC local sur les ~10 dernières secondes), avec émotes Twitch + BTTV/7TV/FFZ, badges, couleurs lisibles pour les pseudos sombres, Split Chat, pause au scroll, verrouillage de l'envoi de messages pendant la lecture VOD (avec bouton DIRECT) et retour instantané au tchat live intact au clic sur DIRECT || New native VOD Chat overlay panel for DVR rewind (XtraPlus-style): replaces IRC socket injection (which Twitch's React msg-id deduplication dropped) with a dedicated VOD chat overlay fed directly by VideoCommentsByOffsetOrCursor (+ local IRC bridge for the latest ~10s), featuring Twitch + BTTV/7TV/FFZ emotes, badges, readable colors for dark usernames, Split Chat, scroll pause, disabled live message sending during VOD replay (with quick LIVE button), and instant restore of untouched live chat on LIVE
+// - Correctifs Adblock Swap+ / Swap normal sous Firefox : démarrage rapide du lecteur de secours rétabli (startFragPrefetch & prefetch 1 conservés tout en gardant le verrouillage audio 1.00x sans grésillement sous Firefox) et conservation du blocage de pub sans fuite lors d'un basculement Swap+ → Swap normal (tout en débloquant instantanément le 1440p/4K HEVC) || Adblock Swap+ / Classic Swap fixes on Firefox: restored fast backup player startup (keeping startFragPrefetch & prefetch 1 alongside the Firefox 1.00x anti-crackling audio lock) and preserved leak-free ad blocking when switching from Swap+ to Classic Swap (while still unlocking 1440p/4K HEVC immediately)
 // 1.16.1
 // - Correctif du tchat qui disparaissait lors d'un retour arrière DVR (-30 s) : ne masque plus les messages existants avant d'avoir des commentaires de contexte prêts à injecter, bascule automatiquement sur l'historique IRC live si les commentaires VOD ne sont pas encore indexés et ajoute un filet de sécurité qui restaure les lignes masquées si le tchat devient vide || Fixed chat disappearing when rewinding with DVR (-30s): never hides existing chat messages before verified replay context is ready, falls back to local live IRC history when VOD comments aren't indexed yet, and adds an automatic visibility guard restoring hidden rows if chat ever goes blank
 // - Correctif du retour arrière DVR en fin de live : remonte correctement le lecteur DVR même si Twitch démonte la vidéo live ou ses contrôles pour afficher l'écran hors ligne des streams précédents, masque cet écran (CSS + sonde 3 points & détection dégradés/recommandations) et affiche une barre de contrôles autonome si besoin || Fixed DVR rewind at stream end: properly remounts the DVR overlay even when Twitch unmounts the live video or native controls to show the offline previous-streams screen, hides the end-of-stream recommendations overlay (CSS + 3-point probe & gradient/card detection), and mounts standalone playback controls if needed
@@ -152,7 +155,7 @@
         Math.random().toString(36).substring(2, 9);
 
     // Doit être tenu à jour avec le @version de l'en-tête du script.
-    var CURRENT_VERSION = '1.16.1';
+    var CURRENT_VERSION = '1.16.2';
 
     // Même URL que @updateURL : contient toujours la dernière version
     // publiée. On la relit nous-même (plutôt que de compter sur le

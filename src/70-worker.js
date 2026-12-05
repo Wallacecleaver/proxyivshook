@@ -54,10 +54,9 @@
                                 ) {
                                     Object.keys(__sp_streams).forEach(function(ch){
                                         var st = __sp_streams[ch];
-                                        if (st && typeof __sp_forget === 'function') {
-                                            __sp_forget(st);
+                                        if (st) {
+                                            st.forceFreshMaster = true;
                                         }
-                                        delete __sp_streams[ch];
                                     });
                                 }
                                 if (
@@ -2075,7 +2074,7 @@
                     }
                     var info = __sp_streams[channel];
                     if (info) {
-                        var sameEngineMaster = Boolean(info.fromSwapPlus) === Boolean(vspActiveForUsher);
+                        var sameEngineMaster = !info.forceFreshMaster && (Boolean(info.fromSwapPlus) === Boolean(vspActiveForUsher));
                         var recentlyActive = sameEngineMaster && (
                             (info.lastSeenAt && (Date.now() - info.lastSeenAt) < 45000) ||
                             (info.lastReload && (Date.now() - info.lastReload) < 45000) ||

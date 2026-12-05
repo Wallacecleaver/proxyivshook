@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitch Guard
 // @namespace    twitch-guard
-// @version      1.16.1
+// @version      1.16.2
 // @author       razeNFR
 // @description  Twitch Guard : bloque les pubs Twitch (Adblock Swap+/Swap/VOD & Proxys), débloque les VOD sub-only, récupère l'audio DMCA, retour arrière live (DVR), émotes BTTV/7TV/FFZ et dashboard de statistiques
 // @match        https://www.twitch.tv/*
@@ -14,6 +14,9 @@
 // ==/UserScript==
 
 // ==Changelog==
+// 1.16.2
+// - Nouveau panneau Tchat VOD natif pour le retour arrière DVR (façon XtraPlus) : remplace l'injection IRC qui était ignorée par le dédoublonnage React de Twitch par un panneau Tchat VOD superposé alimenté directement par VideoCommentsByOffsetOrCursor (+ pont IRC local sur les ~10 dernières secondes), avec émotes Twitch + BTTV/7TV/FFZ, badges, couleurs lisibles pour les pseudos sombres, Split Chat, pause au scroll, verrouillage de l'envoi de messages pendant la lecture VOD (avec bouton DIRECT) et retour instantané au tchat live intact au clic sur DIRECT || New native VOD Chat overlay panel for DVR rewind (XtraPlus-style): replaces IRC socket injection (which Twitch's React msg-id deduplication dropped) with a dedicated VOD chat overlay fed directly by VideoCommentsByOffsetOrCursor (+ local IRC bridge for the latest ~10s), featuring Twitch + BTTV/7TV/FFZ emotes, badges, readable colors for dark usernames, Split Chat, scroll pause, disabled live message sending during VOD replay (with quick LIVE button), and instant restore of untouched live chat on LIVE
+// - Correctifs Adblock Swap+ / Swap normal sous Firefox : démarrage rapide du lecteur de secours rétabli (startFragPrefetch & prefetch 1 conservés tout en gardant le verrouillage audio 1.00x sans grésillement sous Firefox) et conservation du blocage de pub sans fuite lors d'un basculement Swap+ → Swap normal (tout en débloquant instantanément le 1440p/4K HEVC) || Adblock Swap+ / Classic Swap fixes on Firefox: restored fast backup player startup (keeping startFragPrefetch & prefetch 1 alongside the Firefox 1.00x anti-crackling audio lock) and preserved leak-free ad blocking when switching from Swap+ to Classic Swap (while still unlocking 1440p/4K HEVC immediately)
 // 1.16.1
 // - Correctif du tchat qui disparaissait lors d'un retour arrière DVR (-30 s) : ne masque plus les messages existants avant d'avoir des commentaires de contexte prêts à injecter, bascule automatiquement sur l'historique IRC live si les commentaires VOD ne sont pas encore indexés et ajoute un filet de sécurité qui restaure les lignes masquées si le tchat devient vide || Fixed chat disappearing when rewinding with DVR (-30s): never hides existing chat messages before verified replay context is ready, falls back to local live IRC history when VOD comments aren't indexed yet, and adds an automatic visibility guard restoring hidden rows if chat ever goes blank
 // - Correctif du retour arrière DVR en fin de live : remonte correctement le lecteur DVR même si Twitch démonte la vidéo live ou ses contrôles pour afficher l'écran hors ligne des streams précédents, masque cet écran (CSS + sonde 3 points & détection dégradés/recommandations) et affiche une barre de contrôles autonome si besoin || Fixed DVR rewind at stream end: properly remounts the DVR overlay even when Twitch unmounts the live video or native controls to show the offline previous-streams screen, hides the end-of-stream recommendations overlay (CSS + 3-point probe & gradient/card detection), and mounts standalone playback controls if needed
@@ -152,7 +155,7 @@
         Math.random().toString(36).substring(2, 9);
 
     // Doit être tenu à jour avec le @version de l'en-tête du script.
-    var CURRENT_VERSION = '1.16.1';
+    var CURRENT_VERSION = '1.16.2';
 
     // Même URL que @updateURL : contient toujours la dernière version
     // publiée. On la relit nous-même (plutôt que de compter sur le
@@ -39139,10 +39142,9 @@ dashboardButton.style.visibility = 'hidden';
                                 ) {
                                     Object.keys(__sp_streams).forEach(function(ch){
                                         var st = __sp_streams[ch];
-                                        if (st && typeof __sp_forget === 'function') {
-                                            __sp_forget(st);
+                                        if (st) {
+                                            st.forceFreshMaster = true;
                                         }
-                                        delete __sp_streams[ch];
                                     });
                                 }
                                 if (
@@ -41160,7 +41162,7 @@ dashboardButton.style.visibility = 'hidden';
                     }
                     var info = __sp_streams[channel];
                     if (info) {
-                        var sameEngineMaster = Boolean(info.fromSwapPlus) === Boolean(vspActiveForUsher);
+                        var sameEngineMaster = !info.forceFreshMaster && (Boolean(info.fromSwapPlus) === Boolean(vspActiveForUsher));
                         var recentlyActive = sameEngineMaster && (
                             (info.lastSeenAt && (Date.now() - info.lastSeenAt) < 45000) ||
                             (info.lastReload && (Date.now() - info.lastReload) < 45000) ||
@@ -49106,10 +49108,9 @@ dashboardButton.style.visibility = 'hidden';
                 logEvent('warn', '🛡️ Flux swap sans pub indisponible sur ' + ch + ' : nouvelle tentative en cours');
                 return;
             }
-            var isFirefoxSwap = typeof navigator !== 'undefined' && /Firefox/i.test(navigator.userAgent || '');
             var activeCandIdx = typeof info.candidateIdx === 'number' ? info.candidateIdx : reqCandIdx;
             spAutoplayCandidateIdx = activeCandIdx;
-            spAutoplayPrefetchMax = isFirefoxSwap ? 0 : 1;
+            spAutoplayPrefetchMax = 1;
             spAutoplayPrefetchUrls = {};
             spAutoplayPrefetchErrCount = 0;
             spSyncAutoplayQualityMeta(info.qualityLabel || '', info.playerType || 'autoplay');
@@ -49164,15 +49165,16 @@ dashboardButton.style.visibility = 'hidden';
                         spAutoplayPrefetchUrls
                     )
                     : null;
+                var isFirefoxSwap = typeof navigator !== 'undefined' && /Firefox/i.test(navigator.userAgent || '');
                 var hlsCfg = {
                     enableWorker: false,
                     lowLatencyMode: !isFirefoxSwap,
-                    startFragPrefetch: !isFirefoxSwap,
+                    startFragPrefetch: true,
                     backBufferLength: 12,
                     maxBufferLength: 10,
                     maxMaxBufferLength: 16,
-                    liveSyncDurationCount: isFirefoxSwap ? 2.2 : 1.8,
-                    liveMaxLatencyDurationCount: isFirefoxSwap ? 6.0 : 4.5,
+                    liveSyncDurationCount: 1.8,
+                    liveMaxLatencyDurationCount: isFirefoxSwap ? 5.5 : 4.5,
                     maxLiveSyncPlaybackRate: isFirefoxSwap ? 1 : 1.02,
                     fragLoadPolicy: {
                         default: {
@@ -52303,11 +52305,21 @@ dashboardButton.style.visibility = 'hidden';
         );
     }
 
+    function dvrUseNativeVodChatPanel() {
+        return Boolean(
+            dvrIsActiveReplay() &&
+            (!expVodAdblockOn() || expVodIsRewoundFromVodEdge())
+        );
+    }
+
     function expVodShouldDelayChat() {
-        if (expVodIsPlayingVod() && !dvrStreamEnded()) {
-            return true;
+        if (dvrUseNativeVodChatPanel()) {
+            // En retour arrière DVR, le panneau Tchat VOD natif recouvre proprement
+            // le tchat live : on laisse le tchat live tourner dessous sans le perturber
+            // afin que le retour sur DIRECT soit instantané et 100 % intact.
+            return false;
         }
-        if (dvrIsActiveReplay() && (!expVodAdblockOn() || expVodIsRewoundFromVodEdge())) {
+        if (expVodIsPlayingVod() && !dvrStreamEnded()) {
             return true;
         }
         return false;
@@ -52533,6 +52545,25 @@ dashboardButton.style.visibility = 'hidden';
                 }
                 expVodLiveIrcHistory.splice(ins, 0, rec);
             }
+            if (
+                dvrVodPanelEl &&
+                dvrVodPanelEl.isConnected &&
+                (!dvrVodChatActive || !dvrVodChatHasNextPage) &&
+                (!dvrVodChatChannel || msgCh === dvrVodChatChannel)
+            ) {
+                var bridgedMsg = dvrParseIrcLineToMsg(ln, effTs, dvrVodZeroUtcMs(now));
+                if (bridgedMsg && (!bridgedMsg.id || !dvrVodChatSeenIds[bridgedMsg.id])) {
+                    dvrVodPanelIrcQueue.push({
+                        id: bridgedMsg.id,
+                        channel: msgCh,
+                        tmiSentTs: effTs,
+                        msgData: bridgedMsg
+                    });
+                    if (dvrVodPanelIrcQueue.length > EXP_VOD_CHAT_QUEUE_MAX) {
+                        dvrVodPanelIrcQueue.splice(0, dvrVodPanelIrcQueue.length - EXP_VOD_CHAT_QUEUE_MAX);
+                    }
+                }
+            }
         }
         var minKeepTs = (expVodHasServerClockOffset ? (now + expVodServerClockOffsetMs) : now) - EXP_VOD_LIVE_IRC_MAX_AGE_MS;
         while (
@@ -52620,6 +52651,7 @@ dashboardButton.style.visibility = 'hidden';
 
         var frags = Array.isArray(node.message.fragments) ? node.message.fragments : [];
         var bodyParts = [];
+        var structuredFrags = [];
         var emoteRangesById = Object.create(null);
         var emoteOrder = [];
         var cpOffset = 0;
@@ -52631,6 +52663,10 @@ dashboardButton.style.visibility = 'hidden';
             var cpLen = Array.from(fText).length;
             var emObj = frag.emoticon || frag.emote || null;
             var emId = emObj && (emObj.emoticonID || emObj.emoteID || emObj.id);
+            structuredFrags.push({
+                text: fText,
+                emoteId: emId ? String(emId) : null
+            });
             if (emId && cpLen > 0) {
                 var emKey = String(emId);
                 if (!emoteRangesById[emKey]) {
@@ -52675,11 +52711,31 @@ dashboardButton.style.visibility = 'hidden';
             'user-type=' + (isMod ? 'mod' : '') +
             (isVip ? ';vip=1' : '');
 
+        var structuredBadges = [];
+        for (var sb = 0; sb < userBadges.length; sb++) {
+            if (userBadges[sb] && userBadges[sb].setID) {
+                structuredBadges.push({
+                    setID: String(userBadges[sb].setID).toLowerCase(),
+                    version: String(userBadges[sb].version || '1')
+                });
+            }
+        }
+
         return {
             id: msgId,
             sentTs: sentTs,
             smoothOffsetSec: smoothOffsetSec,
-            line: tags + ' :' + login + '!' + login + '@' + login + '.tmi.twitch.tv PRIVMSG #' + channel + ' :' + fullBody
+            line: tags + ' :' + login + '!' + login + '@' + login + '.tmi.twitch.tv PRIVMSG #' + channel + ' :' + fullBody,
+            msgData: {
+                id: msgId,
+                login: login,
+                displayName: displayName,
+                color: color,
+                badges: structuredBadges,
+                fragments: structuredFrags,
+                sentTs: sentTs,
+                smoothOffsetSec: smoothOffsetSec
+            }
         };
     }
 
@@ -52836,6 +52892,647 @@ dashboardButton.style.visibility = 'hidden';
             maxOffsetSec: maxOffsetSec,
             lastCursor: lastCursor
         };
+    }
+
+    // ============================================================
+    // PANNEAU TCHAT VOD NATIF POUR LE DVR (FAÇON XTRAPLUS)
+    // ============================================================
+    // Au lieu de pirater la WebSocket irc-ws du tchat live (où React
+    // dédoublonne les msg-id déjà vus ou coupe la socket en fin de live),
+    // on superpose un panneau Tchat VOD natif directement sur la liste
+    // des messages, alimenté par VideoCommentsByOffsetOrCursor (+ pont
+    // sur les ~10 dernières secondes via le tampon IRC local).
+    // Au retour sur DIRECT, on retire simplement le panneau : le tchat
+    // live intact réapparaît instantanément.
+    var DVR_VOD_PANEL_MAX_ROWS = 180;
+    var DVR_VOD_DEFAULT_COLORS = [
+        '#FF6B6B', '#4ECDC4', '#A78BFA', '#F59E0B', '#38BDF8',
+        '#34D399', '#F472B6', '#FB923C', '#60A5FA', '#C084FC',
+        '#2DD4BF', '#FACC15', '#E879F9', '#818CF8', '#22C55E'
+    ];
+    var DVR_VOD_BADGE_STYLES = {
+        broadcaster: { label: 'LIVE', bg: '#e91916', fg: '#fff' },
+        moderator: { label: 'MOD', bg: '#00ad03', fg: '#fff' },
+        lead_moderator: { label: 'MOD', bg: '#00ad03', fg: '#fff' },
+        vip: { label: 'VIP', bg: '#e005b9', fg: '#fff' },
+        founder: { label: '★', bg: '#9147ff', fg: '#fff' },
+        subscriber: { label: 'SUB', bg: '#772ce8', fg: '#fff' },
+        premium: { label: 'P', bg: '#009cdc', fg: '#fff' },
+        turbo: { label: 'T', bg: '#6441a5', fg: '#fff' },
+        partner: { label: '✓', bg: '#9147ff', fg: '#fff' },
+        staff: { label: 'STAFF', bg: '#200f33', fg: '#fff' }
+    };
+
+    var dvrVodPanelEl = null;
+    var dvrVodPanelListEl = null;
+    var dvrVodPanelTimeEl = null;
+    var dvrVodPanelStatusEl = null;
+    var dvrVodPanelResumeBtn = null;
+    var dvrVodPanelHostEl = null;
+    var dvrVodPanelHostOrigPos = '';
+    var dvrVodPanelPinned = true;
+    var dvrVodPanelRowParity = 0;
+    var dvrVodPanelIrcQueue = [];
+    var dvrVodPanelStyleInjected = false;
+
+    function dvrVodPanelInjectCSS() {
+        if (dvrVodPanelStyleInjected || typeof document === 'undefined' || !document.head) return;
+        if (document.getElementById('tp9-dvr-vod-chat-style')) {
+            dvrVodPanelStyleInjected = true;
+            return;
+        }
+        dvrVodPanelStyleInjected = true;
+        var st = document.createElement('style');
+        st.id = 'tp9-dvr-vod-chat-style';
+        st.textContent =
+            '#tp9-dvr-vod-chat{' +
+                'position:absolute;inset:0;z-index:25;display:flex;flex-direction:column;' +
+                'background:#18181b;color:#efeff1;font-family:Inter,Roobert,"Helvetica Neue",Helvetica,Arial,sans-serif;' +
+                'font-size:13px;line-height:1.48;overflow:hidden;pointer-events:auto;' +
+            '}' +
+            '#tp9-dvr-vod-chat.tp9-vc-light{background:#fff;color:#0e0e10;}' +
+            '.tp9-vc-head{' +
+                'flex:none;display:flex;align-items:center;justify-content:space-between;gap:8px;' +
+                'padding:6px 12px;border-bottom:1px solid rgba(255,255,255,.08);' +
+                'background:rgba(145,71,255,.12);font-size:11.5px;font-weight:600;' +
+            '}' +
+            '#tp9-dvr-vod-chat.tp9-vc-light .tp9-vc-head{border-bottom-color:rgba(0,0,0,.08);background:rgba(145,71,255,.10);}' +
+            '.tp9-vc-head-left{display:flex;align-items:center;gap:6px;min-width:0;}' +
+            '.tp9-vc-dot{width:7px;height:7px;border-radius:50%;background:#9147ff;flex:none;}' +
+            '.tp9-vc-time{font-variant-numeric:tabular-nums;opacity:.85;}' +
+            '.tp9-vc-status{font-size:11px;font-weight:500;opacity:.75;white-space:nowrap;}' +
+            '.tp9-vc-list{' +
+                'flex:1 1 auto;overflow-y:auto;overflow-x:hidden;padding:6px 0;' +
+                'scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.22) transparent;' +
+            '}' +
+            '.tp9-vc-empty{padding:18px 14px;text-align:center;font-size:12px;opacity:.6;}' +
+            '.tp9-vc-row{padding:4px 14px;word-wrap:break-word;overflow-wrap:anywhere;}' +
+            '.tp9-vc-row.tp9-vc-alt{background:rgba(255,255,255,.035);}' +
+            '#tp9-dvr-vod-chat.tp9-vc-light .tp9-vc-row.tp9-vc-alt{background:rgba(0,0,0,.035);}' +
+            '.tp9-vc-ts{font-size:11px;opacity:.55;margin-right:5px;font-variant-numeric:tabular-nums;}' +
+            '.tp9-vc-badge{' +
+                'display:inline-block;padding:0 4px;margin-right:4px;border-radius:3px;' +
+                'font-size:9.5px;font-weight:700;line-height:15px;vertical-align:middle;letter-spacing:.02em;' +
+            '}' +
+            '.tp9-vc-user{font-weight:700;}' +
+            '.tp9-vc-sep{margin-right:4px;}' +
+            '.tp9-vc-emote{height:24px;width:auto;vertical-align:middle;margin:-3px 2px;display:inline-block;}' +
+            '.tp9-vc-zw-wrap{display:inline-grid;align-items:center;justify-items:center;vertical-align:middle;margin:-3px 2px;}' +
+            '.tp9-vc-zw-wrap > img{grid-area:1/1;margin:0;}' +
+            '.tp9-vc-resume{' +
+                'position:absolute;left:50%;bottom:10px;transform:translateX(-50%);z-index:5;' +
+                'display:none;align-items:center;gap:5px;padding:5px 12px;border-radius:999px;' +
+                'border:1px solid rgba(255,255,255,.18);background:rgba(24,24,27,.94);color:#fff;' +
+                'font-size:11.5px;font-weight:600;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.45);' +
+            '}' +
+            '.tp9-vc-resume.tp9-vc-show{display:inline-flex;}' +
+            '.tp9-vc-resume:hover{background:#9147ff;border-color:#9147ff;}' +
+            'body.tp9-dvr-vod-chat-open .chat-input__textarea > :not(#tp9-dvr-vod-chat-lock),' +
+            'body.tp9-dvr-vod-chat-open [data-a-target="chat-input"],' +
+            'body.tp9-dvr-vod-chat-open [data-a-target="chat-send-button"],' +
+            'body.tp9-dvr-vod-chat-open [data-a-target="emote-picker-button"]{' +
+                'opacity:.35!important;pointer-events:none!important;user-select:none!important;' +
+            '}' +
+            '#tp9-dvr-vod-chat-lock{' +
+                'position:absolute;inset:0;z-index:26;display:flex;align-items:center;justify-content:space-between;gap:8px;' +
+                'padding:0 10px;border-radius:6px;background:rgba(24,24,27,.88);border:1px solid rgba(145,71,255,.35);' +
+                'color:#efeff1;font-size:11.5px;font-weight:500;pointer-events:auto;backdrop-filter:blur(2px);' +
+            '}' +
+            '#tp9-dvr-vod-chat-lock.tp9-vc-light{background:rgba(247,247,248,.92);color:#0e0e10;border-color:rgba(145,71,255,.4);}' +
+            '.tp9-vc-lock-txt{display:flex;align-items:center;gap:6px;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
+            '.tp9-vc-lock-live{' +
+                'flex:none;padding:3px 9px;border:none;border-radius:4px;background:#9147ff;color:#fff;' +
+                'font-size:11px;font-weight:700;cursor:pointer;letter-spacing:.02em;' +
+            '}' +
+            '.tp9-vc-lock-live:hover{background:#772ce8;}';
+        document.head.appendChild(st);
+    }
+
+    function dvrVodPanelFindHost() {
+        if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return null;
+        var el = document.querySelector(
+            '.chat-list--default, .chat-list--other, .chat-list, [data-test-selector="chat-room-component-layout"] .chat-scrollable-area__message-container'
+        );
+        if (!el) return null;
+        if (el.classList && el.classList.contains('chat-scrollable-area__message-container') && el.parentElement) {
+            return el.parentElement;
+        }
+        return el;
+    }
+
+    function dvrVodPanelFormatOffset(sec) {
+        var s = Math.max(0, Math.floor(Number(sec) || 0));
+        var h = Math.floor(s / 3600);
+        var m = Math.floor((s % 3600) / 60);
+        var r = s % 60;
+        var pad = function (n) { return n < 10 ? ('0' + n) : String(n); };
+        return h > 0 ? (h + ':' + pad(m) + ':' + pad(r)) : (m + ':' + pad(r));
+    }
+
+    function dvrVodPanelPickColor(rawColor, login, isDark) {
+        var col = rawColor && /^#[0-9a-fA-F]{3,6}$/.test(rawColor) ? rawColor : '';
+        if (!col) {
+            var h = 0;
+            var s = String(login || 'user');
+            for (var i = 0; i < s.length; i++) {
+                h = ((h << 5) - h + s.charCodeAt(i)) | 0;
+            }
+            col = DVR_VOD_DEFAULT_COLORS[Math.abs(h) % DVR_VOD_DEFAULT_COLORS.length];
+        }
+        if (
+            typeof pageConfig !== 'undefined' &&
+            pageConfig &&
+            pageConfig.readableColors !== false &&
+            typeof parseCssColorToRgb === 'function' &&
+            typeof calculateBetterTtvReadableRgb === 'function'
+        ) {
+            var rgb = parseCssColorToRgb(col);
+            if (rgb) {
+                var adj = calculateBetterTtvReadableRgb(rgb[0], rgb[1], rgb[2], isDark);
+                if (typeof adj === 'string' && adj) {
+                    return adj;
+                }
+                if (adj && adj.length === 3) {
+                    return 'rgb(' + adj[0] + ',' + adj[1] + ',' + adj[2] + ')';
+                }
+            }
+        }
+        return col;
+    }
+
+    var dvrVodChatLockEl = null;
+    var dvrVodChatLockHostEl = null;
+    var dvrVodChatLockHostOrigPos = '';
+    var dvrVodChatGuardBound = false;
+
+    function dvrVodPanelIsOpen() {
+        return Boolean(dvrVodPanelEl && dvrVodPanelEl.isConnected);
+    }
+
+    function dvrVodPanelInstallSendGuards() {
+        if (dvrVodChatGuardBound || typeof document === 'undefined') return;
+        dvrVodChatGuardBound = true;
+        document.addEventListener('keydown', function (ev) {
+            if (!dvrVodPanelIsOpen()) return;
+            var t = ev && ev.target;
+            if (!t || typeof t.closest !== 'function') return;
+            if (!t.closest('.chat-input, [data-a-target="chat-input"], .chat-input__textarea')) return;
+            if (ev.key === 'Enter' && !ev.shiftKey) {
+                ev.preventDefault();
+                ev.stopImmediatePropagation();
+            }
+        }, true);
+        document.addEventListener('click', function (ev) {
+            if (!dvrVodPanelIsOpen()) return;
+            var t = ev && ev.target;
+            if (!t || typeof t.closest !== 'function') return;
+            if (t.closest('[data-a-target="chat-send-button"]')) {
+                ev.preventDefault();
+                ev.stopImmediatePropagation();
+            }
+        }, true);
+    }
+
+    function dvrVodPanelLockChatInput(isDark) {
+        dvrVodPanelInstallSendGuards();
+        if (document.body && document.body.classList) {
+            document.body.classList.add('tp9-dvr-vod-chat-open');
+        }
+        try {
+            var activeEl = document.activeElement;
+            if (activeEl && typeof activeEl.closest === 'function' && activeEl.closest('.chat-input, [data-a-target="chat-input"], .chat-input__textarea')) {
+                activeEl.blur();
+            }
+        } catch (eBlur) {}
+
+        var inputWrap = document.querySelector('.chat-input__textarea, [data-a-target="chat-input"]');
+        if (inputWrap && inputWrap.getAttribute && inputWrap.getAttribute('data-a-target') === 'chat-input' && inputWrap.parentElement) {
+            inputWrap = inputWrap.parentElement;
+        }
+        if (!inputWrap) return;
+
+        if (!dvrVodChatLockEl) {
+            var lockEl = document.createElement('div');
+            lockEl.id = 'tp9-dvr-vod-chat-lock';
+            lockEl.innerHTML =
+                '<span class="tp9-vc-lock-txt">🔒 ' + tt('Envoi désactivé en lecture VOD', 'Chat input disabled in VOD replay') + '</span>' +
+                '<button type="button" class="tp9-vc-lock-live">' + tt('DIRECT', 'LIVE') + '</button>';
+            var liveBtn = lockEl.querySelector('.tp9-vc-lock-live');
+            liveBtn.addEventListener('click', function (ev) {
+                ev.preventDefault();
+                ev.stopPropagation();
+                if (typeof dvrEnterLiveMode === 'function' && !dvrStreamEnded()) {
+                    dvrEnterLiveMode(false);
+                }
+            });
+            dvrVodChatLockEl = lockEl;
+        }
+
+        var btn = dvrVodChatLockEl.querySelector('.tp9-vc-lock-live');
+        if (btn) {
+            btn.style.display = (typeof dvrStreamEnded === 'function' && dvrStreamEnded()) ? 'none' : '';
+        }
+        dvrVodChatLockEl.classList.toggle('tp9-vc-light', !isDark);
+
+        if (dvrVodChatLockEl.parentNode !== inputWrap) {
+            if (dvrVodChatLockHostEl) {
+                try { dvrVodChatLockHostEl.style.position = dvrVodChatLockHostOrigPos || ''; } catch (e0) {}
+            }
+            dvrVodChatLockHostEl = inputWrap;
+            dvrVodChatLockHostOrigPos = inputWrap.style.position || '';
+            try {
+                if (getComputedStyle(inputWrap).position === 'static') {
+                    inputWrap.style.position = 'relative';
+                }
+            } catch (eP) {}
+            inputWrap.appendChild(dvrVodChatLockEl);
+        }
+    }
+
+    function dvrVodPanelUnlockChatInput() {
+        if (typeof document !== 'undefined' && document.body && document.body.classList) {
+            document.body.classList.remove('tp9-dvr-vod-chat-open');
+        }
+        if (dvrVodChatLockEl && dvrVodChatLockEl.parentNode) {
+            try { dvrVodChatLockEl.parentNode.removeChild(dvrVodChatLockEl); } catch (eRmL) {}
+        }
+        if (dvrVodChatLockHostEl) {
+            try { dvrVodChatLockHostEl.style.position = dvrVodChatLockHostOrigPos || ''; } catch (eRestL) {}
+            dvrVodChatLockHostEl = null;
+            dvrVodChatLockHostOrigPos = '';
+        }
+    }
+
+    function dvrVodPanelEnsure() {
+        dvrVodPanelInjectCSS();
+        var host = dvrVodPanelFindHost();
+        if (!host) return null;
+
+        if (!dvrVodPanelEl) {
+            var panel = document.createElement('div');
+            panel.id = 'tp9-dvr-vod-chat';
+            panel.innerHTML =
+                '<div class="tp9-vc-head">' +
+                    '<span class="tp9-vc-head-left"><span class="tp9-vc-dot"></span><span>' + tt('Tchat VOD', 'VOD Chat') + '</span><span class="tp9-vc-time"></span></span>' +
+                    '<span class="tp9-vc-status"></span>' +
+                '</div>' +
+                '<div class="tp9-vc-list"></div>' +
+                '<button type="button" class="tp9-vc-resume">↓ ' + tt('Reprendre le défilement', 'Resume scroll') + '</button>';
+            dvrVodPanelEl = panel;
+            dvrVodPanelListEl = panel.querySelector('.tp9-vc-list');
+            dvrVodPanelTimeEl = panel.querySelector('.tp9-vc-time');
+            dvrVodPanelStatusEl = panel.querySelector('.tp9-vc-status');
+            dvrVodPanelResumeBtn = panel.querySelector('.tp9-vc-resume');
+
+            dvrVodPanelListEl.addEventListener('scroll', function () {
+                if (!dvrVodPanelListEl) return;
+                var gap = dvrVodPanelListEl.scrollHeight - dvrVodPanelListEl.scrollTop - dvrVodPanelListEl.clientHeight;
+                var atBottom = gap <= 28;
+                dvrVodPanelPinned = atBottom;
+                if (dvrVodPanelResumeBtn) {
+                    dvrVodPanelResumeBtn.classList.toggle('tp9-vc-show', !atBottom);
+                }
+            });
+            dvrVodPanelResumeBtn.addEventListener('click', function () {
+                dvrVodPanelPinned = true;
+                if (dvrVodPanelResumeBtn) dvrVodPanelResumeBtn.classList.remove('tp9-vc-show');
+                if (dvrVodPanelListEl) dvrVodPanelListEl.scrollTop = dvrVodPanelListEl.scrollHeight;
+            });
+        }
+
+        if (dvrVodPanelEl.parentNode !== host) {
+            if (dvrVodPanelHostEl && dvrVodPanelHostOrigPos !== null) {
+                try { dvrVodPanelHostEl.style.position = dvrVodPanelHostOrigPos; } catch (e0) {}
+            }
+            dvrVodPanelHostEl = host;
+            dvrVodPanelHostOrigPos = host.style.position || '';
+            try {
+                if (getComputedStyle(host).position === 'static') {
+                    host.style.position = 'relative';
+                }
+            } catch (ePos) {}
+            host.appendChild(dvrVodPanelEl);
+        }
+
+        var dark = typeof isTwitchChatDarkMode === 'function' ? isTwitchChatDarkMode(host) : true;
+        dvrVodPanelEl.classList.toggle('tp9-vc-light', !dark);
+        dvrVodPanelLockChatInput(dark);
+        return dvrVodPanelEl;
+    }
+
+    function dvrVodPanelSetStatus(statusText, mediaSec) {
+        if (!dvrVodPanelEl) return;
+        if (dvrVodPanelStatusEl && typeof statusText === 'string') {
+            dvrVodPanelStatusEl.textContent = statusText;
+        }
+        if (dvrVodPanelTimeEl && typeof mediaSec === 'number' && isFinite(mediaSec) && mediaSec >= 0) {
+            dvrVodPanelTimeEl.textContent = '· ' + dvrVodPanelFormatOffset(mediaSec);
+        }
+    }
+
+    function dvrVodPanelClear(placeholderText) {
+        dvrVodPanelRowParity = 0;
+        dvrVodPanelPinned = true;
+        if (dvrVodPanelResumeBtn) dvrVodPanelResumeBtn.classList.remove('tp9-vc-show');
+        if (!dvrVodPanelListEl) return;
+        dvrVodPanelListEl.innerHTML = '';
+        if (placeholderText) {
+            var empty = document.createElement('div');
+            empty.className = 'tp9-vc-empty';
+            empty.textContent = placeholderText;
+            dvrVodPanelListEl.appendChild(empty);
+        }
+    }
+
+    function dvrVodPanelClose() {
+        dvrVodPanelUnlockChatInput();
+        dvrVodPanelIrcQueue = [];
+        dvrVodPanelRowParity = 0;
+        dvrVodPanelPinned = true;
+        if (dvrVodPanelEl && dvrVodPanelEl.parentNode) {
+            try { dvrVodPanelEl.parentNode.removeChild(dvrVodPanelEl); } catch (eRm) {}
+        }
+        if (dvrVodPanelHostEl) {
+            try { dvrVodPanelHostEl.style.position = dvrVodPanelHostOrigPos || ''; } catch (eRest) {}
+            dvrVodPanelHostEl = null;
+            dvrVodPanelHostOrigPos = '';
+        }
+        if (dvrVodPanelListEl) {
+            dvrVodPanelListEl.innerHTML = '';
+        }
+    }
+
+    function dvrVodPanelAppendTextWithThirdPartyEmotes(parentEl, text) {
+        if (!text) return;
+        var hasThirdParty = Boolean(
+            typeof bttvEmoteMap !== 'undefined' &&
+            bttvEmoteMap &&
+            bttvEmoteMap.size > 0 &&
+            (pageConfig.bttvEmotes !== false || pageConfig.stvEmotes !== false)
+        );
+        if (!hasThirdParty) {
+            parentEl.appendChild(document.createTextNode(text));
+            return;
+        }
+        var parts = text.split(/(\s+)/);
+        var lastImg = null;
+        var lastWrap = null;
+        for (var i = 0; i < parts.length; i++) {
+            var tok = parts[i];
+            if (!tok) continue;
+            var em = bttvEmoteMap.get(tok);
+            if (em) {
+                var img = document.createElement('img');
+                img.className = 'tp9-vc-emote';
+                var url = typeof resolveEmoteDisplayUrl === 'function'
+                    ? resolveEmoteDisplayUrl(em, false)
+                    : (em.url1x || em.url || '');
+                img.src = url;
+                img.alt = em.code || tok;
+                img.title = em.code || tok;
+                img.loading = 'lazy';
+                if (em.zeroWidth && pageConfig.zeroWidthEmotes !== false && lastImg) {
+                    if (!lastWrap) {
+                        lastWrap = document.createElement('span');
+                        lastWrap.className = 'tp9-vc-zw-wrap';
+                        if (lastImg.parentNode === parentEl) {
+                            parentEl.replaceChild(lastWrap, lastImg);
+                        }
+                        lastWrap.appendChild(lastImg);
+                    }
+                    lastWrap.appendChild(img);
+                } else {
+                    parentEl.appendChild(img);
+                    lastImg = img;
+                    lastWrap = null;
+                }
+            } else {
+                parentEl.appendChild(document.createTextNode(tok));
+                if (tok.trim()) {
+                    lastImg = null;
+                    lastWrap = null;
+                }
+            }
+        }
+    }
+
+    function dvrVodPanelAppendMessages(msgList) {
+        if (!msgList || !msgList.length) return;
+        var panel = dvrVodPanelEnsure();
+        if (!panel || !dvrVodPanelListEl) return;
+
+        var emptyNode = dvrVodPanelListEl.querySelector('.tp9-vc-empty');
+        if (emptyNode) emptyNode.remove();
+
+        var isDark = !panel.classList.contains('tp9-vc-light');
+        var showTs = !!(typeof pageConfig !== 'undefined' && pageConfig && pageConfig.chatTimestamps);
+        var hideBadges = !!(typeof pageConfig !== 'undefined' && pageConfig && pageConfig.hideBadges);
+        var splitChatOn = !(typeof pageConfig !== 'undefined' && pageConfig && pageConfig.splitChat === false);
+        var frag = document.createDocumentFragment();
+
+        for (var i = 0; i < msgList.length; i++) {
+            var msg = msgList[i];
+            if (!msg) continue;
+            var row = document.createElement('div');
+            row.className = 'tp9-vc-row' + (splitChatOn && (dvrVodPanelRowParity % 2 === 1) ? ' tp9-vc-alt' : '');
+            dvrVodPanelRowParity++;
+
+            if (showTs) {
+                var tsSpan = document.createElement('span');
+                tsSpan.className = 'tp9-vc-ts';
+                if (msg.sentTs > 0) {
+                    var dt = new Date(msg.sentTs);
+                    var hh = dt.getHours();
+                    var mm = dt.getMinutes();
+                    tsSpan.textContent = (hh < 10 ? '0' : '') + hh + ':' + (mm < 10 ? '0' : '') + mm;
+                } else if (typeof msg.smoothOffsetSec === 'number') {
+                    tsSpan.textContent = dvrVodPanelFormatOffset(msg.smoothOffsetSec);
+                }
+                row.appendChild(tsSpan);
+            }
+
+            if (!hideBadges && Array.isArray(msg.badges) && msg.badges.length) {
+                var addedBadges = 0;
+                for (var b = 0; b < msg.badges.length && addedBadges < 3; b++) {
+                    var bKey = String(msg.badges[b].setID || '').toLowerCase();
+                    var bCfg = DVR_VOD_BADGE_STYLES[bKey];
+                    if (!bCfg) continue;
+                    var bSpan = document.createElement('span');
+                    bSpan.className = 'tp9-vc-badge';
+                    bSpan.style.background = bCfg.bg;
+                    bSpan.style.color = bCfg.fg;
+                    bSpan.textContent = bCfg.label;
+                    row.appendChild(bSpan);
+                    addedBadges++;
+                }
+            }
+
+            var userSpan = document.createElement('span');
+            userSpan.className = 'tp9-vc-user';
+            userSpan.style.color = dvrVodPanelPickColor(msg.color, msg.login, isDark);
+            userSpan.textContent = msg.displayName || msg.login || '?';
+            row.appendChild(userSpan);
+
+            var sep = document.createElement('span');
+            sep.className = 'tp9-vc-sep';
+            sep.textContent = ':';
+            row.appendChild(sep);
+
+            var frags = Array.isArray(msg.fragments) ? msg.fragments : [];
+            for (var f = 0; f < frags.length; f++) {
+                var fr = frags[f];
+                if (!fr) continue;
+                if (fr.emoteId) {
+                    var emImg = document.createElement('img');
+                    emImg.className = 'tp9-vc-emote';
+                    emImg.src = 'https://static-cdn.jtvnw.net/emoticons/v2/' + encodeURIComponent(fr.emoteId) + '/default/' + (isDark ? 'dark' : 'light') + '/1.0';
+                    emImg.alt = fr.text || '';
+                    emImg.title = fr.text || '';
+                    emImg.loading = 'lazy';
+                    row.appendChild(emImg);
+                } else if (fr.text) {
+                    dvrVodPanelAppendTextWithThirdPartyEmotes(row, fr.text);
+                }
+            }
+            frag.appendChild(row);
+        }
+
+        dvrVodPanelListEl.appendChild(frag);
+        while (dvrVodPanelListEl.children.length > DVR_VOD_PANEL_MAX_ROWS) {
+            dvrVodPanelListEl.removeChild(dvrVodPanelListEl.firstChild);
+        }
+        if (dvrVodPanelPinned) {
+            dvrVodPanelListEl.scrollTop = dvrVodPanelListEl.scrollHeight;
+        }
+    }
+
+    function dvrParseIrcLineToMsg(line, sentTs, vodZeroMs) {
+        if (!line || typeof line !== 'string') return null;
+        var m = line.match(/^(?:@([^\s]+)\s+)?:([a-z0-9_]+)![^\s]+\s+PRIVMSG\s+#[^\s]+\s+:(.*)$/i);
+        if (!m) return null;
+        var rawTags = m[1] || '';
+        var login = m[2].toLowerCase();
+        var body = m[3] || '';
+        if (!body.trim()) return null;
+
+        var tagMap = Object.create(null);
+        if (rawTags) {
+            var pairs = rawTags.split(';');
+            for (var i = 0; i < pairs.length; i++) {
+                var eq = pairs[i].indexOf('=');
+                if (eq > 0) {
+                    tagMap[pairs[i].slice(0, eq)] = pairs[i].slice(eq + 1);
+                }
+            }
+        }
+        var displayName = (tagMap['display-name'] || login).replace(/\\s/g, ' ');
+        var color = tagMap['color'] || '';
+        var msgId = tagMap['id'] || ('irc-' + (sentTs || Date.now()) + '-' + login);
+        var badges = [];
+        if (tagMap['badges']) {
+            tagMap['badges'].split(',').forEach(function (bp) {
+                var sl = bp.indexOf('/');
+                if (sl > 0) badges.push({ setID: bp.slice(0, sl).toLowerCase(), version: bp.slice(sl + 1) });
+            });
+        }
+
+        // Parse Twitch native emotes tag (id:start-end,start-end/id2:...)
+        var emoteSpans = [];
+        if (tagMap['emotes']) {
+            tagMap['emotes'].split('/').forEach(function (grp) {
+                var col = grp.indexOf(':');
+                if (col <= 0) return;
+                var eid = grp.slice(0, col);
+                grp.slice(col + 1).split(',').forEach(function (rng) {
+                    var dash = rng.indexOf('-');
+                    if (dash <= 0) return;
+                    var a = parseInt(rng.slice(0, dash), 10);
+                    var b = parseInt(rng.slice(dash + 1), 10);
+                    if (isFinite(a) && isFinite(b) && b >= a) {
+                        emoteSpans.push({ start: a, end: b, id: eid });
+                    }
+                });
+            });
+            emoteSpans.sort(function (x, y) { return x.start - y.start; });
+        }
+
+        var fragments = [];
+        if (!emoteSpans.length) {
+            fragments.push({ text: body, emoteId: null });
+        } else {
+            var chars = Array.from(body);
+            var pos = 0;
+            for (var e = 0; e < emoteSpans.length; e++) {
+                var sp = emoteSpans[e];
+                if (sp.start < pos || sp.end >= chars.length) continue;
+                if (sp.start > pos) {
+                    fragments.push({ text: chars.slice(pos, sp.start).join(''), emoteId: null });
+                }
+                fragments.push({ text: chars.slice(sp.start, sp.end + 1).join(''), emoteId: sp.id });
+                pos = sp.end + 1;
+            }
+            if (pos < chars.length) {
+                fragments.push({ text: chars.slice(pos).join(''), emoteId: null });
+            }
+        }
+
+        var effTs = sentTs || parseInt(tagMap['tmi-sent-ts'], 10) || Date.now();
+        var smoothSec = (vodZeroMs > 0 && effTs > vodZeroMs) ? ((effTs - vodZeroMs) / 1000) : 0;
+        return {
+            id: msgId,
+            login: login,
+            displayName: displayName,
+            color: color,
+            badges: badges,
+            fragments: fragments,
+            sentTs: effTs,
+            smoothOffsetSec: smoothSec
+        };
+    }
+
+    function dvrSeedPanelFromLiveIrcHistory(channel, targetWallMs, clearPanel) {
+        var ch = (channel || '').toLowerCase();
+        var vodZeroMs = dvrVodZeroUtcMs(Date.now());
+        var ctxMsgs = [];
+        var upcoming = [];
+        for (var i = 0; i < expVodLiveIrcHistory.length; i++) {
+            var rec = expVodLiveIrcHistory[i];
+            if (ch && rec.channel && rec.channel !== ch) continue;
+            var msg = dvrParseIrcLineToMsg(rec.line, rec.tmiSentTs, vodZeroMs);
+            if (!msg) continue;
+            if (targetWallMs > 0 && rec.tmiSentTs <= targetWallMs) {
+                if (rec.tmiSentTs >= targetWallMs - 120000) {
+                    ctxMsgs.push(msg);
+                }
+            } else {
+                upcoming.push({
+                    id: msg.id,
+                    channel: rec.channel || ch,
+                    tmiSentTs: rec.tmiSentTs,
+                    msgData: msg
+                });
+            }
+        }
+        upcoming.sort(function (a, b) { return (a.tmiSentTs || 0) - (b.tmiSentTs || 0); });
+        if (clearPanel) {
+            dvrVodPanelClear(ctxMsgs.length ? '' : tt('En attente des messages VOD…', 'Waiting for VOD chat…'));
+        }
+        if (ctxMsgs.length > DVR_VOD_CHAT_CONTEXT_COUNT) {
+            ctxMsgs = ctxMsgs.slice(ctxMsgs.length - DVR_VOD_CHAT_CONTEXT_COUNT);
+        }
+        for (var c = 0; c < ctxMsgs.length; c++) {
+            if (ctxMsgs[c].id) dvrVodChatMarkSeen(ctxMsgs[c].id);
+        }
+        if (ctxMsgs.length) {
+            dvrVodPanelAppendMessages(ctxMsgs);
+        }
+        dvrVodPanelIrcQueue = upcoming;
+        dvrVodPanelSetStatus(
+            dvrVideo && dvrVideo.paused ? tt('En pause', 'Paused') : tt('Synchronisé', 'Synced'),
+            dvrVideo ? Number(dvrVideo.currentTime) : 0
+        );
+        expVodStartChatFlushTimer();
+        return ctxMsgs.length > 0 || upcoming.length > 0;
     }
 
     var dvrChatVisibilityGuardTimer = null;
@@ -53063,27 +53760,25 @@ dashboardButton.style.visibility = 'hidden';
     }
 
     function dvrStartVodCommentsStream(channel, videoId, targetMediaSec, sessionToken) {
-        var ws = expVodGetActiveIrcSocket(null);
-        if (!ws) {
-            dvrReplayChatPendingSocket = true;
-            return;
-        }
         dvrVodChatActive = true;
         dvrVodChatVideoId = String(videoId);
         dvrVodChatChannel = channel;
         dvrVodChatQueue = [];
+        dvrVodPanelIrcQueue = [];
         dvrVodChatNextCursor = '';
         dvrVodChatHasNextPage = false;
         dvrVodChatFetchInFlight = true;
 
         var viewerOffsetSec = EXP_VOD_LIVE_VIEWER_LATENCY_MS / 1000;
         var targetCommentSec = Math.max(0, targetMediaSec + viewerOffsetSec);
-        var initialReqOffset = Math.max(0, Math.floor(targetCommentSec - 20));
+        var initialReqOffset = Math.max(0, Math.floor(targetCommentSec - 25));
         dvrVodChatLastReqOffsetSec = initialReqOffset;
         dvrVodChatLastMaxOffsetSec = initialReqOffset;
 
-        // Ne pas masquer le tchat avant la réponse GraphQL : sur un recul court (-30 s) en
-        // direct, les commentaires VOD ne sont pas toujours encore indexés par Twitch.
+        dvrVodPanelEnsure();
+        dvrVodPanelClear(tt('Chargement du tchat VOD…', 'Loading VOD chat…'));
+        dvrVodPanelSetStatus(tt('Chargement…', 'Loading…'), targetMediaSec);
+        dvrReplayChatHasCustomView = true;
         expVodStartChatFlushTimer();
 
         dvrFetchVodCommentsPage(
@@ -53094,12 +53789,17 @@ dashboardButton.style.visibility = 'hidden';
                 dvrVodChatFetchInFlight = false;
                 if (sessionToken !== dvrVodChatSessionToken || !dvrVodChatActive) return;
                 if (!commentsObj || !Array.isArray(commentsObj.edges) || !commentsObj.edges.length) {
-                    // Aucun commentaire VOD indexé à cet instant : on garde le tchat visible
-                    // et on bascule sur l'historique IRC live local sans rien effacer.
-                    dvrVodChatActive = false;
+                    // Aucun commentaire VOD indexé à cet instant (ex. tout début de live ou < 10 s du direct) :
+                    // bascule sur l'historique IRC live local dans le même panneau Tchat VOD.
                     if (expVodLiveIrcHistory.length > 0 && expVodLiveIrcChannel === channel) {
-                        dvrSeedFromLiveIrcHistory(channel, expVodEffectiveChatTargetWallMs(Date.now()), false);
+                        var seeded = dvrSeedPanelFromLiveIrcHistory(channel, expVodEffectiveChatTargetWallMs(Date.now()), true);
+                        if (seeded) {
+                            expVodSyncChatLatencyBadge();
+                            return;
+                        }
                     }
+                    dvrVodPanelClear(tt('Aucun message VOD à cet instant.', 'No VOD messages at this timestamp.'));
+                    dvrVodPanelSetStatus(tt('Synchronisé', 'Synced'), targetMediaSec);
                     expVodSyncChatLatencyBadge();
                     return;
                 }
@@ -53129,18 +53829,17 @@ dashboardButton.style.visibility = 'hidden';
                     ctxBatch = ctxBatch.slice(ctxBatch.length - DVR_VOD_CHAT_CONTEXT_COUNT);
                 }
                 if (ctxBatch.length) {
-                    var sockNow = expVodGetActiveIrcSocket(ws);
-                    var ctxLines = [];
+                    var ctxMsgs = [];
                     for (var c = 0; c < ctxBatch.length; c++) {
                         dvrVodChatMarkSeen(ctxBatch[c].id);
-                        ctxLines.push(ctxBatch[c].line);
+                        if (ctxBatch[c].msgData) ctxMsgs.push(ctxBatch[c].msgData);
                     }
-                    if (sockNow && ctxLines.length) {
-                        dvrHideExistingChatRows();
-                        dvrReplayChatHasCustomView = true;
-                        dvrDispatchIrcLinesOnSocket(sockNow, ctxLines, true);
-                        dvrScheduleChatVisibilityGuard();
+                    if (ctxMsgs.length) {
+                        dvrVodPanelClear('');
+                        dvrVodPanelAppendMessages(ctxMsgs);
                     }
+                } else {
+                    dvrVodPanelClear(tt('En attente des prochains messages VOD…', 'Waiting for upcoming VOD chat…'));
                 }
 
                 for (var u = 0; u < futureBatch.length; u++) {
@@ -53153,8 +53852,12 @@ dashboardButton.style.visibility = 'hidden';
                 if (parsed.maxOffsetSec > dvrVodChatLastMaxOffsetSec) {
                     dvrVodChatLastMaxOffsetSec = parsed.maxOffsetSec;
                 }
+                dvrVodPanelSetStatus(
+                    dvrVideo && dvrVideo.paused ? tt('En pause', 'Paused') : tt('Synchronisé', 'Synced'),
+                    curMediaNow
+                );
 
-                // Sur un gros tchat (> 3 msg/s), une page partie à T-20 s peut finir avant T :
+                // Sur un gros tchat (> 3 msg/s), une page partie à T-25 s peut finir avant T :
                 // on saute directement à T en une seule requête plutôt que de paginer pas à pas.
                 if (!futureBatch.length && hasNext && parsed.maxOffsetSec >= 0 && parsed.maxOffsetSec < (nowCommentTarget - 1)) {
                     var directOff = Math.max(reqUsed + 1, Math.floor(nowCommentTarget));
@@ -53182,29 +53885,26 @@ dashboardButton.style.visibility = 'hidden';
             dvrVodChatHasNextPage = false;
             dvrVodChatNextCursor = '';
             var handoffWallMs = vodZeroMs + dvrVodChatLastMaxOffsetSec * 1000;
-            var sock = expVodGetActiveIrcSocket(null);
-            if (sock) {
-                var existingIds = Object.create(null);
-                for (var q = 0; q < expVodChatQueue.length; q++) {
-                    if (expVodChatQueue[q].id) existingIds[expVodChatQueue[q].id] = 1;
-                }
-                for (var h = 0; h < expVodLiveIrcHistory.length; h++) {
-                    var hr = expVodLiveIrcHistory[h];
-                    if (hr.channel === dvrVodChatChannel && hr.tmiSentTs >= handoffWallMs - 2000) {
-                        if (hr.id && (dvrVodChatSeenIds[hr.id] || existingIds[hr.id])) continue;
-                        if (hr.id) existingIds[hr.id] = 1;
-                        expVodChatQueue.push({
-                            ws: sock,
-                            id: hr.id || '',
-                            channel: hr.channel,
-                            line: hr.line,
-                            tmiSentTs: hr.tmiSentTs,
-                            fallbackDueAt: Date.now() + 1000
-                        });
-                    }
-                }
-                expVodChatQueue.sort(function (a, b) { return (a.tmiSentTs || 0) - (b.tmiSentTs || 0); });
+            var existingIds = Object.create(null);
+            for (var q = 0; q < dvrVodPanelIrcQueue.length; q++) {
+                if (dvrVodPanelIrcQueue[q].id) existingIds[dvrVodPanelIrcQueue[q].id] = 1;
             }
+            for (var h = 0; h < expVodLiveIrcHistory.length; h++) {
+                var hr = expVodLiveIrcHistory[h];
+                if (hr.channel === dvrVodChatChannel && hr.tmiSentTs >= handoffWallMs - 2000) {
+                    if (hr.id && (dvrVodChatSeenIds[hr.id] || existingIds[hr.id])) continue;
+                    var parsedIrc = dvrParseIrcLineToMsg(hr.line, hr.tmiSentTs, vodZeroMs);
+                    if (!parsedIrc) continue;
+                    if (hr.id) existingIds[hr.id] = 1;
+                    dvrVodPanelIrcQueue.push({
+                        id: hr.id || parsedIrc.id,
+                        channel: hr.channel,
+                        tmiSentTs: hr.tmiSentTs,
+                        msgData: parsedIrc
+                    });
+                }
+            }
+            dvrVodPanelIrcQueue.sort(function (a, b) { return (a.tmiSentTs || 0) - (b.tmiSentTs || 0); });
             return;
         }
 
@@ -53252,34 +53952,66 @@ dashboardButton.style.visibility = 'hidden';
     }
 
     function dvrVodChatFlushDue(now, curCh) {
-        if (!dvrVodChatActive || !dvrVideo || dvrVideo.paused) return;
+        if (!dvrVideo) return;
         if (curCh && dvrVodChatChannel && curCh !== dvrVodChatChannel) {
             dvrVodChatReset();
+            dvrVodPanelClose();
             return;
         }
-        var ws = expVodGetActiveIrcSocket(null);
-        if (!ws) return;
+        var curMediaSec = Number(dvrVideo.currentTime) || 0;
+        if (dvrVodPanelEl) {
+            dvrVodPanelSetStatus(
+                dvrVideo.paused
+                    ? tt('En pause', 'Paused')
+                    : (dvrVodChatFetchInFlight && !dvrVodChatQueue.length && !dvrVodPanelIrcQueue.length
+                        ? tt('Chargement…', 'Loading…')
+                        : tt('Synchronisé', 'Synced')),
+                curMediaSec
+            );
+        }
+        if (dvrVideo.paused) return;
 
         var viewerOffsetSec = EXP_VOD_LIVE_VIEWER_LATENCY_MS / 1000;
-        var nowCommentSec = Math.max(0, (Number(dvrVideo.currentTime) || 0) + viewerOffsetSec);
-        if (dvrVodChatQueue.length) {
-            var dueLines = [];
+        var nowCommentSec = Math.max(0, curMediaSec + viewerOffsetSec);
+        if (dvrVodChatActive && dvrVodChatQueue.length) {
+            var dueMsgs = [];
             var keep = [];
             for (var i = 0; i < dvrVodChatQueue.length; i++) {
                 var item = dvrVodChatQueue[i];
-                if (item.smoothOffsetSec <= nowCommentSec + 0.04) {
-                    dueLines.push(item.line);
+                if (item.smoothOffsetSec <= nowCommentSec + 0.08) {
+                    if (item.msgData) dueMsgs.push(item.msgData);
                 } else {
                     keep.push(item);
                 }
             }
             dvrVodChatQueue = keep;
-            if (dueLines.length) {
-                dvrDispatchIrcLinesOnSocket(ws, dueLines, false);
+            if (dueMsgs.length) {
+                dvrVodPanelAppendMessages(dueMsgs);
             }
         }
 
-        if (!dvrVodChatFetchInFlight) {
+        if (dvrVodPanelIrcQueue.length) {
+            var targetWallMs = expVodEffectiveChatTargetWallMs(now);
+            var dueIrcMsgs = [];
+            var keepIrc = [];
+            for (var j = 0; j < dvrVodPanelIrcQueue.length; j++) {
+                var qItem = dvrVodPanelIrcQueue[j];
+                if (curCh && qItem.channel && qItem.channel !== curCh) continue;
+                if (targetWallMs > 0 && qItem.tmiSentTs <= targetWallMs + 80) {
+                    if (qItem.id && dvrVodChatSeenIds[qItem.id]) continue;
+                    if (qItem.id) dvrVodChatMarkSeen(qItem.id);
+                    if (qItem.msgData) dueIrcMsgs.push(qItem.msgData);
+                } else {
+                    keepIrc.push(qItem);
+                }
+            }
+            dvrVodPanelIrcQueue = keepIrc;
+            if (dueIrcMsgs.length) {
+                dvrVodPanelAppendMessages(dueIrcMsgs);
+            }
+        }
+
+        if (dvrVodChatActive && !dvrVodChatFetchInFlight) {
             var rate = (dvrVideo.playbackRate && dvrVideo.playbackRate > 1) ? dvrVideo.playbackRate : 1;
             var runwaySec = dvrVodChatLastMaxOffsetSec - nowCommentSec;
             if (dvrVodChatHasNextPage && (dvrVodChatQueue.length < 15 || runwaySec < (DVR_VOD_CHAT_PREFETCH_AHEAD_SEC * rate))) {
@@ -53325,7 +54057,7 @@ dashboardButton.style.visibility = 'hidden';
         var curSec = Number(dvrVideo.currentTime) || 0;
 
         // En mode Bloqueur de pub (Experimental) au bord normal de la VOD (~25-30 s),
-        // le flux IRC live différé gère déjà le tchat sans aucun besoin de vider ni de requêter GraphQL.
+        // le flux IRC live différé gère déjà le tchat sans aucun besoin de panneau superposé.
         if (expVodAdblockOn() && !expVodIsRewoundFromVodEdge() && !dvrVodChatActive && !dvrReplayChatHasCustomView) {
             dvrReplayChatWasActive = true;
             dvrReplayChatLastChannel = curCh;
@@ -53336,7 +54068,7 @@ dashboardButton.style.visibility = 'hidden';
         var prevSec = dvrReplayChatLastMediaSec;
         var wasActive = dvrReplayChatWasActive && dvrReplayChatLastChannel === curCh;
         var deltaSec = (wasActive && prevSec >= 0) ? (curSec - prevSec) : -999999;
-        if (wasActive && deltaSec >= -3.5 && deltaSec <= 14 && !dvrReplayChatPendingSocket) {
+        if (wasActive && deltaSec >= -3.5 && deltaSec <= 14 && dvrVodPanelEl && dvrVodPanelEl.isConnected) {
             dvrReplayChatLastMediaSec = curSec;
             return;
         }
@@ -53346,30 +54078,15 @@ dashboardButton.style.visibility = 'hidden';
         dvrReplayChatLastMediaSec = curSec;
         dvrReplayChatPendingSocket = false;
 
-        var ws = expVodGetActiveIrcSocket(null);
-        if (!ws) {
-            dvrReplayChatPendingSocket = true;
-            return;
-        }
-
         var now = Date.now();
         var targetWallMs = expVodEffectiveChatTargetWallMs(now);
-        var liveHistoryCoversTarget = Boolean(
-            targetWallMs > 0 &&
-            expVodLiveIrcHistory.length > 0 &&
-            expVodLiveIrcChannel === curCh &&
-            expVodLiveIrcHistory[0].tmiSentTs <= (targetWallMs + 4000)
-        );
 
         dvrVodChatReset();
+        dvrVodPanelIrcQueue = [];
         var sessionToken = dvrVodChatSessionToken;
 
-        if (liveHistoryCoversTarget) {
-            dvrSeedFromLiveIrcHistory(curCh, targetWallMs, true);
-            expVodSyncChatLatencyBadge();
-            return;
-        }
-
+        // Priorité 1 (façon XtraPlus) : vrais commentaires VOD via VideoCommentsByOffsetOrCursor
+        // (aucune dépendance à la WebSocket irc-ws : fonctionne sur -30 s, -2 h et en fin de live !).
         if (dvrSourceKind === 'vod') {
             var vodId = dvrNumericVodIdFor(curCh);
             if (vodId) {
@@ -53382,9 +54099,14 @@ dashboardButton.style.visibility = 'hidden';
             }
         }
 
-        if (expVodLiveIrcHistory.length > 0 && expVodLiveIrcChannel === curCh && deltaSec < -20) {
-            dvrSeedFromLiveIrcHistory(curCh, targetWallMs, true);
-        } else if (expVodShouldDelayChat()) {
+        // Priorité 2 (mémoire RAM ou chaîne sans VOD numérique) : historique IRC local dans le panneau Tchat VOD.
+        dvrVodPanelEnsure();
+        dvrReplayChatHasCustomView = true;
+        if (expVodLiveIrcHistory.length > 0 && expVodLiveIrcChannel === curCh) {
+            dvrSeedPanelFromLiveIrcHistory(curCh, targetWallMs, true);
+        } else {
+            dvrVodPanelClear(tt('En attente des messages VOD…', 'Waiting for VOD chat…'));
+            dvrVodPanelSetStatus(tt('Synchronisé', 'Synced'), curSec);
             expVodStartChatFlushTimer();
         }
         expVodSyncChatLatencyBadge();
@@ -53403,21 +54125,15 @@ dashboardButton.style.visibility = 'hidden';
             dvrReplayChatDebounceTimer = null;
         }
         var jumpedFar = (idealMediaSec - prevMediaSec) > 14;
-        var hadCustomReplay = dvrVodChatActive || dvrReplayChatHasCustomView;
+        var hadCustomReplay = dvrVodChatActive || dvrReplayChatHasCustomView || !!dvrVodPanelEl;
         dvrVodChatReset();
+        dvrVodPanelClose();
+        dvrRestoreHiddenChatRows();
         dvrReplayChatHasCustomView = false;
         dvrReplayChatWasActive = true;
         dvrReplayChatLastMediaSec = idealMediaSec;
         if (hadCustomReplay || jumpedFar) {
-            var curCh = (dvrChannelInUse || getTestChannel() || '').toLowerCase();
-            var targetWallMs = expVodEffectiveChatTargetWallMs(Date.now());
-            if (expVodLiveIrcHistory.length > 0 && (!curCh || expVodLiveIrcChannel === curCh)) {
-                dvrSeedFromLiveIrcHistory(curCh, targetWallMs, true);
-                dvrReplayChatHasCustomView = false;
-            } else {
-                expVodChatQueue = [];
-                dvrRestoreHiddenChatRows();
-            }
+            expVodChatQueue = [];
         }
         expVodSyncChatLatencyBadge();
     }
@@ -53427,57 +54143,32 @@ dashboardButton.style.visibility = 'hidden';
             clearTimeout(dvrReplayChatDebounceTimer);
             dvrReplayChatDebounceTimer = null;
         }
-        var hadCustomReplay = dvrVodChatActive || dvrReplayChatHasCustomView;
-        var curCh = (dvrChannelInUse || getTestChannel() || '').toLowerCase();
         dvrVodChatReset();
+        dvrVodPanelClose();
+        dvrRestoreHiddenChatRows();
         dvrReplayChatHasCustomView = false;
         dvrReplayChatWasActive = false;
         dvrReplayChatLastMediaSec = -1;
         dvrReplayChatPendingSocket = false;
         expVodRemoveChatLatencyBadge();
 
-        if (hadCustomReplay && !isClosing) {
-            expVodChatQueue = [];
-            expVodStopChatFlushTimer();
-            var ws = expVodGetActiveIrcSocket(null);
-            var recent = [];
-            if (ws && expVodLiveIrcHistory.length > 0 && (!curCh || expVodLiveIrcChannel === curCh)) {
-                for (var i = Math.max(0, expVodLiveIrcHistory.length - DVR_VOD_CHAT_CONTEXT_COUNT); i < expVodLiveIrcHistory.length; i++) {
-                    if (!curCh || expVodLiveIrcHistory[i].channel === curCh) {
-                        recent.push(expVodLiveIrcHistory[i].line);
-                    }
-                }
-            }
-            if (recent.length && ws) {
-                dvrHideExistingChatRows();
-                dvrDispatchIrcLinesOnSocket(ws, recent, true);
-                dvrScheduleChatVisibilityGuard();
-            } else {
-                dvrRestoreHiddenChatRows();
-            }
-        } else if (expVodChatQueue.length) {
+        if (expVodChatQueue.length && !isClosing) {
             expVodFlushChatTick();
         } else {
+            expVodChatQueue = [];
             expVodStopChatFlushTimer();
-            if (!isClosing) {
-                dvrRestoreHiddenChatRows();
-            }
         }
     }
 
     function dvrTickReplayChatSync() {
         if (!dvrIsActiveReplay()) {
-            if (dvrReplayChatWasActive || dvrVodChatActive) {
+            if (dvrReplayChatWasActive || dvrVodChatActive || (dvrVodPanelEl && dvrVodPanelEl.isConnected)) {
                 dvrOnReturnToLiveChat(false);
             }
             return;
         }
         expVodSyncChatLatencyBadge();
         if (dvrSwitching || (typeof dvrScrubbing !== 'undefined' && dvrScrubbing)) {
-            return;
-        }
-        if (dvrReplayChatPendingSocket && expVodGetActiveIrcSocket(null)) {
-            dvrScheduleReplayChatSync('socket');
             return;
         }
         if (dvrReplayChatDebounceTimer) {
@@ -53493,6 +54184,10 @@ dashboardButton.style.visibility = 'hidden';
                 dvrReplayChatLastChannel = curCh;
                 dvrReplayChatLastMediaSec = curSec;
             }
+            return;
+        }
+        if ((!expVodAdblockOn() || expVodIsRewoundFromVodEdge()) && (!dvrVodPanelEl || !dvrVodPanelEl.isConnected)) {
+            dvrScheduleReplayChatSync('remount');
             return;
         }
         if (dvrReplayChatLastMediaSec >= 0) {
@@ -53640,11 +54335,12 @@ dashboardButton.style.visibility = 'hidden';
     function expVodFlushChatTick() {
         var now = Date.now();
         var curCh = (dvrChannelInUse || getTestChannel() || '').toLowerCase();
-        if (dvrVodChatActive) {
+        var panelActive = Boolean(dvrVodChatActive || dvrVodPanelIrcQueue.length || (dvrVodPanelEl && dvrVodPanelEl.isConnected));
+        if (panelActive) {
             dvrVodChatFlushDue(now, curCh);
         }
         if (!expVodChatQueue.length) {
-            if (!expVodShouldDelayChat() && !dvrVodChatActive) {
+            if (!expVodShouldDelayChat() && !panelActive) {
                 expVodStopChatFlushTimer();
             }
             return;
@@ -53657,7 +54353,7 @@ dashboardButton.style.visibility = 'hidden';
                 }
             }
             expVodChatQueue.length = 0;
-            if (!dvrVodChatActive) {
+            if (!panelActive) {
                 expVodStopChatFlushTimer();
             }
             if (sameChTail.length > 25) {
